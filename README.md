@@ -185,7 +185,7 @@ After signing in, choose **Spending** in the sidebar or mobile navigation. The i
 
 ## Drafts
 
-**Claude and Codex support** includes screenshot corrections and approval in chat. Apply the migrations in [the setup guide](docs/mcp-auth.md) before deploying. Each Codex sign-in has its own session.
+**Claude and Codex support** includes [discovery](docs/mcp-discovery.md), [entry](docs/mcp-entry.md), [management](docs/mcp-management.md), and draft review in chat. Reconnect to opt in to new permissions. Apply the migrations in [the setup guide](docs/mcp-auth.md) before deploying. Each Codex sign-in has its own session.
 
 **Drafts** holds purchases that need review before they become items or spending. See [the draft contract](docs/drafts.md). Migration `20261231120000_purchase_drafts.sql` is applied to the hosted project; apply it to any other database before deploying this feature. Run `npm run test:drafts` against a local preview for the browser checks.
 

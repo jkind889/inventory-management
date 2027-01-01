@@ -9,7 +9,7 @@ import { categories, itemReviews, items, profiles, transactions, tags } from "..
 import { starterCategories } from "../../shared/collection";
 import type { itemReviewInput } from "../../shared/contracts";
 import { withIdempotency } from "./idempotency";
-import { createCollectionTools, lockCollection, rememberCategory } from "./collection-tools";
+import { type CheckPreview, createCollectionTools, lockCollection, rememberCategory } from "./collection-tools";
 import type { ExpenseInput, PurchaseInput, bootstrapInput, existingItemInput, wantInput, wantsListInput, collectionInput, transactionListInput } from "../../shared/contracts";
 
 async function checkSpending(tx: UserTransaction, userId: string, input: ExpenseInput) {
@@ -139,13 +139,14 @@ export function createInventoryService(db: Database) {
         return { data, total: total.count, limit: input.limit, offset: input.offset };
       });
     },
-    async setItemTags(userId: string, id: string, key: string, supplied: string[]) {
+    async setItemTags(userId: string, id: string, key: string, supplied: string[], checkPreview?: CheckPreview) {
       const names = tagNamesInput.parse(supplied).sort();
       return withIdempotency(db, userId, key, "item_tags", { itemId: id, tags: names }, async tx => {
         // Match item edits: profile before item, then tag and receipt writes.
         await lockCollection(tx, userId);
         const [item] = await tx.select({ id: items.id }).from(items).where(and(eq(items.userId, userId), eq(items.id, id), isNull(items.archivedAt))).for("update");
         if (!item) throw new HTTPException(404, { message: "This item could not be found." });
+        await checkPreview?.(tx);
         const attached = await replaceTags(tx, userId, id, names);
         await tx.update(items).set({ updatedAt: new Date().toISOString() }).where(eq(items.id, id));
         return { itemId: id, tags: attached };
