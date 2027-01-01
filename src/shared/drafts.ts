@@ -25,6 +25,17 @@ export const draftInput = z.object({
 }).strict().refine(draft => draft.merchant !== null || draft.orderNumber !== null || draft.lines.length > 0, "A draft needs a store, order number, or line.");
 export type DraftInput = z.infer<typeof draftInput>;
 
+// Corrections keep the original merchant and order number for email matching.
+// Omitted headers stay unchanged. A supplied null clears the field.
+export const draftReplacementInput = z.object({
+  revision: z.number().int().min(1),
+  occurredOn: draftInput.shape.occurredOn.unwrap().optional(),
+  currency: draftInput.shape.currency.unwrap().optional(),
+  listedTotalMinor: draftInput.shape.listedTotalMinor.unwrap().optional(),
+  lines: z.array(draftLineInput).min(1).max(MAX_DRAFT_LINES),
+}).strict();
+export type DraftReplacement = z.infer<typeof draftReplacementInput>;
+
 const savedLine = {
   // Null marks a line the reviewer added because the source missed it.
   lineId: z.uuid().nullable(),

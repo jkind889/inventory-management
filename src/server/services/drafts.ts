@@ -2,7 +2,7 @@ import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { withUser, type Database, type UserTransaction } from "../db/client";
 import { categories, purchaseDraftLines, purchaseDrafts } from "../db/schema";
-import { MAX_DRAFT_LINES, type DraftApproval, type DraftInput, type DraftOutcome, type DraftSource, type PurchaseDraft } from "../../shared/drafts";
+import { MAX_DRAFT_LINES, type DraftApproval, type DraftInput, type DraftOutcome, type DraftReplacement, type DraftSource, type PurchaseDraft } from "../../shared/drafts";
 import { lockCollection } from "./collection-tools";
 import { withIdempotency } from "./idempotency";
 import { recordExpense, recordPurchase } from "./inventory";
@@ -14,12 +14,12 @@ function present(draft: DraftRow, lines: LineRow[]): PurchaseDraft {
   return { id, source, merchant, orderNumber, occurredOn, currency, listedTotalMinor, status, revision, createdAt,
     lines: lines.filter(line => line.draftId === id).map(({ id, name, amountMinor, suggestedCategoryId }) => ({ id, name, amountMinor, suggestedCategoryId })) };
 }
-function linesOf(tx: UserTransaction, userId: string, draftIds: string[]) {
+export function linesOf(tx: UserTransaction, userId: string, draftIds: string[]) {
   return tx.select().from(purchaseDraftLines)
     .where(and(eq(purchaseDraftLines.userId, userId), inArray(purchaseDraftLines.draftId, draftIds)))
     .orderBy(asc(purchaseDraftLines.position));
 }
-async function checkSuggestions(tx: UserTransaction, userId: string, input: DraftInput) {
+async function checkSuggestions(tx: UserTransaction, userId: string, input: Pick<DraftInput, "lines">) {
   const ids = [...new Set(input.lines.flatMap(line => line.suggestedCategoryId ?? []))];
   if (!ids.length) return;
   const active = await tx.select({ id: categories.id }).from(categories)
@@ -32,7 +32,7 @@ function matchingOrder(tx: UserTransaction, userId: string, input: DraftInput) {
   return tx.select().from(purchaseDrafts).where(and(eq(purchaseDrafts.userId, userId),
     sql`${purchaseDrafts.merchantKey} = ${key(input.merchant)}`, sql`${purchaseDrafts.orderKey} = ${key(input.orderNumber)}`));
 }
-async function pendingDraft(tx: UserTransaction, userId: string, id: string, revision: number) {
+export async function pendingDraft(tx: UserTransaction, userId: string, id: string, revision: number) {
   // The account lock serializes this with creations that could add lines.
   await lockCollection(tx, userId);
   const [draft] = await tx.select().from(purchaseDrafts).where(and(eq(purchaseDrafts.userId, userId), eq(purchaseDrafts.id, id)));
@@ -110,6 +110,21 @@ export function createDraftService(db: Database) {
         const [draft] = await tx.insert(purchaseDrafts).values({ userId, source, ...header }).returning();
         if (lines.length) await tx.insert(purchaseDraftLines).values(lines.map((line, index) => ({ userId, draftId: draft.id, position: index + 1, ...line })));
         return { draft: present(draft, await linesOf(tx, userId, [draft.id])), outcome: "created" };
+      });
+    },
+    replace(userId: string, id: string, key: string, input: DraftReplacement) {
+      return withIdempotency(db, userId, key, "draft_replace", { id, ...input }, async tx => {
+        const draft = await pendingDraft(tx, userId, id, input.revision);
+        await checkSuggestions(tx, userId, input);
+        // Never relabel an old total when the currency changes.
+        const currencyChanged = input.currency !== undefined && input.currency !== draft.currency;
+        const [updated] = await tx.update(purchaseDrafts).set({
+          revision: draft.revision + 1, occurredOn: input.occurredOn, currency: input.currency,
+          listedTotalMinor: input.listedTotalMinor === undefined && currencyChanged ? null : input.listedTotalMinor,
+        }).where(and(eq(purchaseDrafts.userId, userId), eq(purchaseDrafts.id, id))).returning();
+        await tx.delete(purchaseDraftLines).where(and(eq(purchaseDraftLines.userId, userId), eq(purchaseDraftLines.draftId, id)));
+        await tx.insert(purchaseDraftLines).values(input.lines.map((line, index) => ({ userId, draftId: id, position: index + 1, ...line })));
+        return { draft: present(updated, await linesOf(tx, userId, [id])) };
       });
     },
     approve(userId: string, id: string, key: string, input: DraftApproval) {

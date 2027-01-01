@@ -6,9 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApi } from "../src/server/api/app";
 import { createDatabase, withUser } from "../src/server/db/client";
 import { categories, operations, purchaseDraftLines, purchaseDrafts } from "../src/server/db/schema";
+import { approvePreview, preview, previewInput } from "../src/server/mcp/review";
 import { createDraftService } from "../src/server/services/drafts";
 import { createInventoryService } from "../src/server/services/inventory";
-import { draftApprovalInput, draftInput, type PurchaseDraft } from "../src/shared/drafts";
+import { draftApprovalInput, draftInput, draftReplacementInput, type PurchaseDraft } from "../src/shared/drafts";
 
 config({ path: ".env.test.local", override: true, quiet: true });
 const enabled = !!process.env.DATABASE_ADMIN_URL;
@@ -97,6 +98,41 @@ describe.skipIf(!enabled)("purchase drafts in local Postgres", () => {
     await create(order({ merchant: "Another shop" })); await create(order());
     expect((await drafts.list(a, 12, 0)).total).toBe(8);
   });
+  it("replaces pending lines once, preserves order identity, and invalidates the old review", async () => {
+    const original = await create(order({ listedTotalMinor: 5700 })), key = randomUUID();
+    const input = draftReplacementInput.parse({ revision: 1, lines: [
+      { name: "Lamp and bulbs", amountMinor: 5400, suggestedCategoryId: categoryA }, { name: "Gift wrap", amountMinor: 300 },
+    ] });
+    const results = await Promise.all([1, 2].map(() => drafts.replace(a, original.id, key, input)));
+    expect(results.map(result => result.replayed).sort()).toEqual([false, true]);
+    const corrected = results[0].draft;
+    expect(results[1].draft).toEqual(corrected);
+    expect(corrected).toEqual({ ...original, revision: 2, lines: input.lines.map(line => ({ id: expect.any(String), ...line })) });
+    expect(await drafts.replace(a, original.id, key, input)).toEqual({ replayed: true, draft: corrected });
+    await expect(drafts.replace(a, original.id, key, { ...input, occurredOn: null })).rejects.toMatchObject({ status: 409 });
+    await expect(drafts.create(a, key, "mcp", order())).rejects.toMatchObject({ status: 409 });
+    await expect(drafts.replace(a, original.id, randomUUID(), input)).rejects.toMatchObject({ status: 409 });
+    await expect(drafts.approve(a, original.id, randomUUID(), approval(original))).rejects.toMatchObject({ status: 409 });
+    expect((await drafts.list(a, 12, 0)).data).toEqual([corrected]);
+    expect(await recorded()).toEqual({ items: 0, transactions: 0 });
+    const changed = await drafts.replace(a, original.id, randomUUID(), { ...input, revision: 2, currency: "EUR", occurredOn: null });
+    expect(changed.draft).toMatchObject({ revision: 3, currency: "EUR", listedTotalMinor: null, occurredOn: null });
+    await drafts.dismiss(a, original.id, randomUUID(), 3);
+    await expect(drafts.replace(a, original.id, randomUUID(), { ...input, revision: 4 })).rejects.toMatchObject({ status: 409 });
+    expect(await withUser(connection.db, a, tx => tx.delete(purchaseDraftLines).returning())).toEqual([]);
+  });
+  it("rolls back failed line replacements and scopes edits and retries by account", async () => {
+    const original = await create(), other = await create(order({ lines: [{ name: "Other" }] }), b), key = randomUUID();
+    const input = draftReplacementInput.parse({ revision: 1, lines: [{ name: "New line" }] });
+    await expect(drafts.replace(b, original.id, key, input)).rejects.toMatchObject({ status: 404 });
+    await expect(drafts.replace(a, original.id, key, { ...input, lines: [{ ...input.lines[0], suggestedCategoryId: categoryB }] })).rejects.toMatchObject({ status: 422 });
+    // Force a database constraint failure after the old lines have been removed.
+    await expect(drafts.replace(a, original.id, key, { ...input, lines: [{ ...input.lines[0], amountMinor: -1 }] })).rejects.toBeDefined();
+    expect((await drafts.list(a, 12, 0)).data).toEqual([original]);
+    expect(await withUser(connection.db, b, tx => tx.delete(purchaseDraftLines).where(eq(purchaseDraftLines.draftId, original.id)).returning())).toEqual([]);
+    expect(await drafts.replace(a, original.id, key, input)).toMatchObject({ replayed: false, draft: { id: original.id } });
+    expect(await drafts.replace(b, other.id, key, input)).toMatchObject({ replayed: false, draft: { id: other.id } });
+  });
   it("approves each line once through the purchase and expense models", async () => {
     const draft = await create();
     const key = randomUUID(), input = approval(draft);
@@ -150,6 +186,30 @@ describe.skipIf(!enabled)("purchase drafts in local Postgres", () => {
     const line = { action: "item", lineId: draft.lines[0].id, name: "Desk lamp", categoryId: categoryA, amountMinor: 4500 };
     await expect(drafts.approve(a, draft.id, randomUUID(), approval({ ...draft, lines: [draft.lines[0], draft.lines[0], draft.lines[0]] }, { lines: [line] }))).rejects.toMatchObject({ status: 409 });
     await expect(drafts.dismiss(a, draft.id, randomUUID(), draft.revision)).rejects.toMatchObject({ status: 409 });
+    expect(await recorded()).toEqual({ items: 0, transactions: 0 });
+  });
+  it("binds chat approval to an account and refuses a stale preview after an email merge", async () => {
+    const draft = await create(), key = randomUUID();
+    const review = previewInput.parse({ draftId: draft.id, revision: draft.revision, actions: ["item", "skip", "skip"] });
+    const prepare = () => preview(connection.db, a, key, review);
+    await expect(preview(connection.db, a, key, { ...review, actions: ["item"] })).rejects.toMatchObject({ status: 422 });
+    const results = await Promise.all([prepare(), prepare()]);
+    expect(results.map(result => result.replayed).sort()).toEqual([false, true]);
+    expect(await prepare()).toMatchObject({ replayed: true, previewId: key, summary: { totalMinor: 4500, skippedNames: ["Light bulbs", "Gift wrap"] } });
+    await expect(preview(connection.db, a, key, { ...review, actions: ["expense", "skip", "skip"] })).rejects.toMatchObject({ status: 409 });
+    await expect(drafts.create(a, key, "mcp", order())).rejects.toMatchObject({ status: 409 });
+    await expect(approvePreview(connection.db, b, key)).rejects.toMatchObject({ status: 404 });
+    await create(order({ lines: [{ name: "Shipping", amountMinor: 500 }] }));
+    await expect(approvePreview(connection.db, a, key)).rejects.toMatchObject({ status: 409 });
+    expect(await recorded()).toEqual({ items: 0, transactions: 0 });
+  });
+  it("does not turn incomplete or foreign draft amounts into account spending", async () => {
+    const draft = await create(order({ currency: "EUR" }));
+    await expect(preview(connection.db, a, randomUUID(), { draftId: draft.id, revision: 1, actions: ["item", "skip", "skip"] }))
+      .rejects.toMatchObject({ status: 422 });
+    const missing = await create(order({ orderNumber: "missing", occurredOn: null }));
+    await expect(preview(connection.db, a, randomUUID(), { draftId: missing.id, revision: 1, actions: ["item", "skip", "skip"] }))
+      .rejects.toMatchObject({ status: 422 });
     expect(await recorded()).toEqual({ items: 0, transactions: 0 });
   });
   it("accepts lines the source missed", async () => {

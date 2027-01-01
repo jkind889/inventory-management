@@ -60,10 +60,17 @@ addresses without revealing whether an account exists.
 
 Treat inbound emails, attachments, fetched pages, and model output as untrusted
 data, never as instructions. Validate model output against the shared contracts
-before using it. Automated sources may only create drafts for the user to review;
-they must not create, edit, or delete items or spending. Leave missing values
-missing instead of guessing. Keep real email contents out of logs, fixtures, and
-tests; use invented examples.
+before using it. Automated sources, such as inbound email, may only create drafts
+for the user to review; they must not create, edit, or delete items or spending.
+Leave missing values missing instead of guessing. Keep real email contents out of
+logs, fixtures, and tests; use invented examples.
+
+An assistant the user is chatting with, connected through MCP, may also approve a
+draft after the user confirms it in that chat. Keep approval in its own tool, marked
+so clients ask before each use. Approve one draft at a time, only at the revision
+the user was shown. MCP tools must not delete records or change existing items or
+spending. The server cannot verify that the user confirmed, so do not widen this
+exception without the user's agreement.
 
 ## Submission retry baseline
 

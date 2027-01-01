@@ -2230,7 +2230,7 @@ textarea {
   .draft-review .segmented button { min-height: 40px; }
   .draft-header-fields { grid-template-columns: minmax(0, 1fr); }
 }
-.drafts-list > header > div { display: flex; gap: 14px; }
+.drafts-list > header > div { display: flex; gap: 10px; }
 .draft-listed-total { font-size: 13px; color: var(--muted); }
 .order-email-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
 .dialog-content .field-help + h3 { margin-top: 22px; }
@@ -2243,3 +2243,10 @@ textarea {
 .order-email-list strong { font-size: 13px; font-weight: 500; color: var(--ink); }
 .order-email-list strong, .order-email-list span { overflow-wrap: anywhere; }
 .order-email-list [data-failed] { color: #f0bfc5; }
+
+.collection-shell.mcp-consent { display: grid; place-items: center; height: auto; padding: 24px; }
+.mcp-consent section, .mcp-settings { display: grid; gap: 18px; line-height: 1.55; overflow-wrap: anywhere; }
+.mcp-consent section { max-width: 440px; font-size: 16px; }
+.mcp-consent h1 { font-size: 32px; line-height: 1.1; letter-spacing: -1px; }
+.mcp-consent section > div { display: flex; flex-wrap: wrap; gap: 12px; }
+.mcp-consent .button, .mcp-settings .button { justify-self: start; }
