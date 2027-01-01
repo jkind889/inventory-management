@@ -4,8 +4,9 @@ A draft is a purchase waiting for review. It never counts as an item, spending,
 or a total until it is approved. The Drafts screen is the only place drafts
 become records.
 
-Nothing creates drafts automatically yet. Inbound order email and MCP are later
-phases, and both will call the service described here.
+Forwarded order emails create drafts automatically; see
+[order-emails.md](order-emails.md). MCP is a later phase and will call the same
+service described here.
 
 ## Creating a draft
 
@@ -16,6 +17,8 @@ Every source calls `createDraftService(db).create(userId, key, source, input)`.
 - `input` must pass `draftInput` in `src/shared/drafts.ts`. Unknown values are
   null. Callers must not guess a name, price, date, or currency.
 - Each line needs a name or an amount. Amounts are the line total in minor units.
+- `listedTotalMinor` is the total printed on the order. The review screen compares
+  it with the kept lines. It is never recorded as spending.
 - A suggested category must be an active category of the same account.
 - Only the app's supported currencies are accepted. For any other currency, leave
   the currency and the amounts null.
@@ -38,8 +41,8 @@ known value. Amounts in a different currency are left out.
 
 Known limits:
 
-- A store written two ways, such as "Example" and "Example.com", makes two
-  drafts. The email phase should normalize store names before calling the service.
+- A store written two ways, such as "Example" and "Example Market", makes two
+  drafts. Order email removes endings such as ".com" and "Inc." first.
 - An item described differently in two messages appears as two lines. The
   reviewer skips the repeat.
 - Items first mentioned after an order was reviewed are ignored.

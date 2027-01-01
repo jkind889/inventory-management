@@ -10,8 +10,8 @@ import { recordExpense, recordPurchase } from "./inventory";
 type DraftRow = typeof purchaseDrafts.$inferSelect;
 type LineRow = typeof purchaseDraftLines.$inferSelect;
 function present(draft: DraftRow, lines: LineRow[]): PurchaseDraft {
-  const { id, source, merchant, orderNumber, occurredOn, currency, status, revision, createdAt } = draft;
-  return { id, source, merchant, orderNumber, occurredOn, currency, status, revision, createdAt,
+  const { id, source, merchant, orderNumber, occurredOn, currency, listedTotalMinor, status, revision, createdAt } = draft;
+  return { id, source, merchant, orderNumber, occurredOn, currency, listedTotalMinor, status, revision, createdAt,
     lines: lines.filter(line => line.draftId === id).map(({ id, name, amountMinor, suggestedCategoryId }) => ({ id, name, amountMinor, suggestedCategoryId })) };
 }
 function linesOf(tx: UserTransaction, userId: string, draftIds: string[]) {
@@ -73,6 +73,7 @@ async function merge(tx: UserTransaction, userId: string, draft: DraftRow, input
   const header = {
     ...(draft.occurredOn === null && input.occurredOn !== null ? { occurredOn: input.occurredOn } : {}),
     ...(draft.currency === null && input.currency !== null ? { currency: input.currency } : {}),
+    ...(draft.listedTotalMinor === null && input.listedTotalMinor !== null && comparable ? { listedTotalMinor: input.listedTotalMinor } : {}),
   };
   if (!changed && !added.length && !Object.keys(header).length) return { draft, outcome: "unchanged" as const };
   const [updated] = await tx.update(purchaseDrafts).set({ ...header, revision: draft.revision + 1 })

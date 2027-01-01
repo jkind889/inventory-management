@@ -11,6 +11,9 @@ import { backupInput, bulkItemInput, importInput, itemChanges, preferencesInput 
 
 import { photoUploadInput, photoRemoveInput, photoImportInput } from "../../shared/photos";
 import { draftApprovalInput, draftDismissalInput, draftInput } from "../../shared/drafts";
+import { orderAddressInput } from "../../shared/order-emails";
+import { receivedEvent } from "../services/inbound-email";
+import type { OrderEmailService } from "../services/order-emails";
 import type { DraftService } from "../services/drafts";
 import type { PhotoService } from "../services/photos";
 import type { SubscriptionService } from "../services/subscriptions";
@@ -19,7 +22,9 @@ import { safeEqual, verifyResendWebhook } from "../services/reminder-email";
 import type { createReminderEmailService } from "../services/reminder-email";
 
 type Dependencies = { verifyToken: (token: string) => Promise<string | null>; service: () => InventoryService; photos?: (token: string) => PhotoService;
-  drafts?: () => DraftService; subscriptions?: () => SubscriptionService; reminderEmail?: () => ReturnType<typeof createReminderEmailService> };
+  drafts?: () => DraftService; orderEmails?: () => OrderEmailService;
+  // Runs work after the response is sent.
+  defer?: (task: () => Promise<unknown>) => void; subscriptions?: () => SubscriptionService; reminderEmail?: () => ReturnType<typeof createReminderEmailService> };
 export function createApi(deps: Dependencies) {
   const app = new Hono<{ Variables: { userId: string; token: string } }>().basePath("/api");
   app.use("*", secureHeaders());
@@ -37,7 +42,19 @@ export function createApi(deps: Dependencies) {
     const body = await c.req.text();
     const eventId = secret ? verifyResendWebhook(body, c.req.raw.headers, secret) : null;
     if (!eventId) throw new HTTPException(401, { message: "Invalid webhook signature." });
-    const event = z.object({ type: z.string(), data: z.object({ email_id: z.string().min(1), tags: z.record(z.string(), z.string()).optional() }) }).parse(JSON.parse(body));
+    const parsed: unknown = JSON.parse(body);
+    // The provider plan allows one webhook, so order email shares this endpoint.
+    if (z.object({ type: z.literal("email.received") }).safeParse(parsed).success) {
+      if (!deps.orderEmails) return c.json({ received: true });
+      const { data } = z.object({ data: receivedEvent }).parse(parsed);
+      const orders = deps.orderEmails();
+      // Save first: an error here makes the provider deliver the event again.
+      for (const userId of await orders.receive({ ...data, id: data.email_id })) {
+        deps.defer?.(() => orders.process(userId).catch(() => console.error("Order email processing stopped")));
+      }
+      return c.json({ received: true });
+    }
+    const event = z.object({ type: z.string(), data: z.object({ email_id: z.string().min(1), tags: z.record(z.string(), z.string()).optional() }) }).parse(parsed);
     if (!deps.reminderEmail) throw new HTTPException(503, { message: "Reminder delivery is unavailable." });
     if (["email.sent", "email.delivered", "email.bounced", "email.complained", "email.failed"].includes(event.type)) await deps.reminderEmail().webhook(eventId, event);
     return c.json({ received: true });
@@ -226,6 +243,20 @@ export function createApi(deps: Dependencies) {
     const input = draftInput.parse(await c.req.json());
     const result = await draftService().create(c.get("userId"), key, "manual", input);
     return c.json(result, !result.replayed && result.outcome === "created" ? 201 : 200);
+  });
+  const orderEmailService = () => {
+    if (!deps.orderEmails) throw new HTTPException(503, { message: "Order email is unavailable." });
+    return deps.orderEmails();
+  };
+  app.get("/drafts/email", async c => c.json(await orderEmailService().state(c.get("userId"))));
+  app.post("/drafts/email/address", async c => {
+    const { replacing } = orderAddressInput.parse(await c.req.json());
+    return c.json(await orderEmailService().setAddress(c.get("userId"), replacing));
+  });
+  app.post("/drafts/email/sync", async c => c.json(await orderEmailService().sync(c.get("userId"))));
+  app.post("/drafts/email/messages/:id/retry", async c => {
+    const id = z.uuid().parse(c.req.param("id"));
+    return c.json(await orderEmailService().retry(c.get("userId"), id));
   });
   app.post("/drafts/:id/approve", async c => {
     const key = z.uuid().parse(c.req.header("Idempotency-Key")), id = z.uuid().parse(c.req.param("id"));

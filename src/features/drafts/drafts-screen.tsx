@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { WorkbenchPagination } from "@/features/collection/workbench-panels";
+import { OrderEmailDialog } from "./order-email-dialog";
 import { api, errorMessage } from "@/lib/api";
+import type { OrderEmailState, OrderEmailSync } from "@/shared/order-emails";
 import { formatDate, formatMoney, ITEMS_CHANGED, parsePrice, type Category, type Profile } from "@/shared/collection";
 import { MAX_DRAFT_LINES, type DraftApproval, type DraftApprovalResult, type DraftLine, type DraftSource, type DraftsResponse, type PurchaseDraft } from "@/shared/drafts";
 import { getSubmissionAttempt, type SubmissionAttempt } from "@/shared/submission";
@@ -137,6 +139,10 @@ function DraftReview({ draft, categories, profile, reviewed }: {
       <p className="draft-total" role="status">
         {kept.length} of {lines.length} kept · {formatMoney(total, profile.currency)}{unpriced ? ` · ${unpriced} without a price` : ""}{undecided ? ` · ${undecided} to decide` : ""}
       </p>
+      {draft.listedTotalMinor !== null && <p className="draft-listed-total">
+        The order total is {formatMoney(draft.listedTotalMinor, draft.currency ?? profile.currency)}.
+        {!foreign && !undecided && !unpriced && total !== draft.listedTotalMinor && ` You’re recording ${formatMoney(Math.abs(draft.listedTotalMinor - total), profile.currency)} ${total > draft.listedTotalMinor ? "more" : "less"}.`}
+      </p>}
       {error && <p className="form-message error" role="alert">{error}</p>}
       {dismissing ? (
         <div className="draft-actions" role="group" aria-label="Confirm dismissal">
@@ -164,6 +170,8 @@ export function DraftsScreen({ profile, categories, countChanged }: {
   const [refresh, setRefresh] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [emailOpen, setEmailOpen] = useState(false);
+  const reviewing = useRef(false);
   const key = `${offset}:${refresh}`;
   const [completed, setCompleted] = useState<{ key: string; result?: DraftsResponse; error?: string } | null>(null);
   useEffect(() => {
@@ -177,6 +185,21 @@ export function DraftsScreen({ profile, categories, countChanged }: {
       .catch(err => { if (!controller.signal.aborted) setCompleted({ key, error: errorMessage(err) }); });
     return () => controller.abort();
   }, [key, offset, countChanged]);
+  useEffect(() => { reviewing.current = selected !== null; }, [selected]);
+  function newDrafts() {
+    // Reloading would discard edits in an open review.
+    if (reviewing.current) setNotice("New drafts arrived. Refresh the list when you finish this one.");
+    else setRefresh(value => value + 1);
+  }
+  useEffect(() => {
+    let active = true;
+    // Catch up quietly. Order email settings show any problem with this.
+    api<OrderEmailState>("/drafts/email")
+      .then(state => state.address ? api<OrderEmailSync>("/drafts/email/sync", { method: "POST" }) : null)
+      .then(result => { if (active && result?.drafted) newDrafts(); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
   const ready = completed?.key === key;
   const result = ready ? completed.result : undefined;
   const draft = result?.data.find(row => row.id === selected);
@@ -188,12 +211,12 @@ export function DraftsScreen({ profile, categories, countChanged }: {
       {notice && <div className="notice" role="status">{notice}<button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice("")}><Icon name="close" size={16} /></button></div>}
       <div className="drafts-workbench">
         <section className="drafts-list" aria-label="Drafts">
-          <header><h2>Drafts</h2><button className="text-button" disabled={!ready} onClick={reload}>Refresh</button></header>
+          <header><h2>Drafts</h2><div><button className="text-button" onClick={() => setEmailOpen(true)}>Order email</button><button className="text-button" disabled={!ready} onClick={reload}>Refresh</button></div></header>
           <div className="drafts-scroll" aria-busy={!ready}>
             {!ready ? <p className="results-message" role="status">Loading drafts…</p> : completed.error ? (
               <div className="empty-state" role="alert"><h2>Drafts couldn’t load.</h2><p>{completed.error}</p><button className="button secondary" onClick={reload}>Try again</button></div>
             ) : !result?.data.length ? (
-              <div className="empty-state"><h2>Nothing to review.</h2><p>Purchases found for you will wait here until you approve them.</p></div>
+              <div className="empty-state"><h2>Nothing to review.</h2><p>Forward your order emails and they’ll wait here until you approve them.</p></div>
             ) : (
               <ul aria-label="Drafts to review">
                 {result.data.map(row => <li key={row.id}>
@@ -228,6 +251,7 @@ export function DraftsScreen({ profile, categories, countChanged }: {
           </div>
         </section>
       </div>
+      {emailOpen && <OrderEmailDialog timezone={profile.timezone} close={() => setEmailOpen(false)} drafted={newDrafts} />}
     </div>
   );
 }

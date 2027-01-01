@@ -39,7 +39,7 @@ describe("draft boundaries", () => {
   });
   it("normalizes gaps to null instead of inventing values", () => {
     expect(draftInput.parse({ merchant: " Shop ", lines: [{ name: " Lamp " }] })).toEqual({
-      merchant: "Shop", orderNumber: null, occurredOn: null, currency: null, lines: [{ name: "Lamp", amountMinor: null, suggestedCategoryId: null }],
+      merchant: "Shop", orderNumber: null, occurredOn: null, currency: null, listedTotalMinor: null, lines: [{ name: "Lamp", amountMinor: null, suggestedCategoryId: null }],
     });
   });
 });
