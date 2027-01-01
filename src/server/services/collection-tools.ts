@@ -7,6 +7,9 @@ import { categories, collectionPreferences, itemPhotos, itemReviews, items, item
 import { withIdempotency } from './idempotency';
 import { backupInput, duplicateIdentity, type Backup, type Preferences, type RestoreResult, type bulkItemInput, type importInput, type itemChanges } from '../../shared/collection-tools';
 
+// Called inside a fresh submission after taking the domain locks. Replays skip it.
+export type CheckPreview = (tx: UserTransaction) => Promise<void>;
+
 export async function lockCollection(tx: UserTransaction, userId: string) {
   // Serialize collection writers without blocking FK key-share locks from
   // item-first photo/review writes. Changes to profile keys still lock strongly.
@@ -41,11 +44,12 @@ export function createCollectionTools(db: Database) {
         return input;
       });
     },
-    editItem(userId:string,id:string,key:string,input:z.infer<typeof itemChanges>) {
+    editItem(userId:string,id:string,key:string,input:z.infer<typeof itemChanges>, checkPreview?: CheckPreview) {
       return withIdempotency(db,userId,key,'item_edit',{id,...input},async tx=>{
         await lockCollection(tx,userId);
         const [current]=await tx.select().from(items).where(and(eq(items.userId,userId),eq(items.id,id))).for('update');
         if (!current) throw new HTTPException(404,{message:'This item could not be found.'});
+        await checkPreview?.(tx);
         if (current.state==='wishlist' && input.state) throw new HTTPException(422,{message:'Wishlist conversion is a separate purchase action.'});
         if (input.categoryId) await activeCategory(tx,userId,input.categoryId);
         const {archived,...fields}=input;
