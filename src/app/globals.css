@@ -2248,6 +2248,10 @@ textarea {
 .mcp-consent section, .mcp-settings { display: grid; gap: 18px; line-height: 1.55; overflow-wrap: anywhere; }
 .mcp-consent section { max-width: 440px; font-size: 16px; }
 .mcp-consent h1 { font-size: 32px; line-height: 1.1; letter-spacing: -1px; }
+.mcp-consent fieldset { display: grid; min-width: 0; gap: 10px; border: 0; padding: 0; }
+.mcp-consent legend { font-weight: 600; margin-bottom: 10px; }
+.mcp-consent label { display: flex; gap: 10px; align-items: baseline; cursor: pointer; }
+.mcp-consent input[type="checkbox"] { flex: none; width: 16px; height: 16px; padding: 0; min-height: 0; }
 .mcp-consent section > div { display: flex; flex-wrap: wrap; gap: 12px; }
 .mcp-consent .button, .mcp-settings .button { justify-self: start; }
 .mcp-connection { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--border); padding-top: 14px; }

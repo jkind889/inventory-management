@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApi } from "../src/server/api/app";
 import { createDatabase, withUser } from "../src/server/db/client";
 import { categories, operations, purchaseDraftLines, purchaseDrafts } from "../src/server/db/schema";
+import { approveChange, prepareChange } from "../src/server/mcp/changes";
+import { draftChanges } from "../src/server/mcp/draft-changes";
 import { approvePreview, preview, previewInput } from "../src/server/mcp/review";
 import { createDraftService } from "../src/server/services/drafts";
 import { createInventoryService } from "../src/server/services/inventory";
@@ -53,6 +55,28 @@ describe.skipIf(!enabled)("purchase drafts in local Postgres", () => {
     if (connection) await connection.close();
   });
 
+  it("binds MCP previews to one account, action and payload and rolls back failed proposals", async () => {
+    const [createChange, editChange] = draftChanges;
+    const key = randomUUID();
+    const propose = (input = order()) => prepareChange(connection.db, a, key, createChange, input);
+    const proposals = await Promise.all([propose(), propose()]);
+    expect(proposals.map(row => row.replayed).sort()).toEqual([false, true]);
+    expect((await propose()).replayed).toBe(true);
+    expect((await drafts.list(a, 10, 0)).total).toBe(0);
+    await expect(propose(order({ merchant: "Changed" }))).rejects.toMatchObject({ status: 409 });
+    await expect(approveChange(connection.db, b, key, createChange)).rejects.toMatchObject({ status: 404 });
+    await expect(approveChange(connection.db, a, key, editChange)).rejects.toMatchObject({ status: 404 });
+    const apply = () => approveChange(connection.db, a, key, createChange);
+    const results = await Promise.all([apply(), apply()]);
+    expect(results).toEqual(expect.arrayContaining([expect.objectContaining({ replayed: true }), expect.objectContaining({ replayed: false })]));
+    expect(await apply()).toMatchObject({ replayed: true });
+    const retryKey = randomUUID();
+    await expect(prepareChange(connection.db, a, retryKey, createChange, order())).rejects.toMatchObject({ status: 409 });
+    expect(await prepareChange(connection.db, a, retryKey, createChange, order({ orderNumber: "new" }))).toMatchObject({ replayed: false });
+    await create(order({ orderNumber: "new" }));
+    await expect(approveChange(connection.db, a, retryKey, createChange)).rejects.toMatchObject({ status: 409 });
+    expect((await drafts.list(a, 10, 0)).total).toBe(2);
+  });
   it("keeps a draft out of items, spending, and backups, with missing values still missing", async () => {
     const draft = await create(order({ occurredOn: null, currency: null, lines: [{ name: "Unpriced thing" }, { amountMinor: 1200 }] }));
     expect(draft).toMatchObject({ source: "email", occurredOn: null, currency: null, status: "pending", lines: [

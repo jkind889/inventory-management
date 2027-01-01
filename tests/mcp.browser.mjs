@@ -63,6 +63,7 @@ try {
   await client.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers } }));
   const codexCallback = "http://127.0.0.1:47831/callback/test";
   const codexParams = new URLSearchParams(params);
+  codexParams.set("scope", "drafts inventory.read");
   codexParams.set("client_id", "inventory-codex");
   codexParams.set("redirect_uri", codexCallback);
   codexParams.set("state", randomUUID());
@@ -71,6 +72,9 @@ try {
   await page.route(codexCallback + "**", route => route.fulfill({ body: "Intercepted" }));
   await page.goto(base + "/oauth/authorize?" + codexParams);
   await expect(page.getByRole("heading", { name: "Connect Codex?" })).toBeVisible();
+  const read = page.getByRole("checkbox", { name: /Search items/ });
+  await expect(read).not.toBeChecked();
+  await read.check();
   await fits();
   await page.getByRole("button", { name: "Allow access" }).click();
   await page.waitForURL(codexCallback + "**", { timeout: 5000 });
@@ -83,9 +87,11 @@ try {
   assert.equal(codexExchange.status, 200);
   const codexHeaders = { Authorization: "Bearer " + (await codexExchange.json()).access_token };
   await codex.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers: codexHeaders } }));
-  assert.equal((await codex.listTools()).tools.length, 5);
+  assert.ok((await codex.listTools()).tools.some(tool => tool.name === "search_items"));
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 5);
+  assert.equal(tools.length, 7);
+  assert.ok((await client.callTool({ name: "search_items", arguments: {} })).isError);
+  assert.ok(tools.filter(t => t.name.startsWith("approve_")).every(t => t.annotations.destructiveHint));
   assert.equal(tools.find(t => t.name === "approve_draft").annotations.destructiveHint, true);
   const call = async (name, args = {}) => {
     const response = await client.callTool({ name, arguments: args });
@@ -94,16 +100,21 @@ try {
   };
   const first = await call("list_drafts");
   const suggestedCategoryId = first.result.categories[0].id;
-  const created = await call("create_draft", { requestKey: first.nextRequestKey, draft: {
+  const proposed = await call("create_draft", { requestKey: first.nextRequestKey, input: {
     merchant: "Example Shop", orderNumber: "EX-15", occurredOn: "2026-12-30", currency: "USD",
     listedTotalMinor: 4500, lines: [{ name: "Outdoor goods" }],
   } });
+  assert.equal((await call("list_drafts")).result.total, 0);
+  const created = await call("approve_create_draft", { previewId: proposed.result.previewId });
   const draftId = created.result.draft.id;
   const shared = await codex.callTool({ name: "list_drafts", arguments: {} });
   assert.equal(JSON.parse(shared.content[0].text).result.data[0].id, draftId);
-  const updated = await call("replace_draft", { requestKey: created.nextRequestKey, draftId, replacement: {
+  const correction = await call("replace_draft", { requestKey: created.nextRequestKey, input: { draftId, replacement: {
     revision: 1, lines: [{ name: "Lantern", amountMinor: 4000, suggestedCategoryId }, { name: "Shipping", amountMinor: 500, suggestedCategoryId }],
-  } });
+  } } });
+  assert.equal(correction.result.summary.before.revision, 1);
+  assert.equal(correction.result.summary.after.revision, 2);
+  const updated = await call("approve_replace_draft", { previewId: correction.result.previewId });
   const preview = await call("preview_approval", { requestKey: updated.nextRequestKey, review: { draftId, revision: 2, actions: ["item", "expense"] } });
   assert.equal(preview.result.summary.totalMinor, 4500);
   const args = { previewId: preview.result.previewId };
@@ -125,7 +136,7 @@ try {
   await expect(page.getByText("Claude is disconnected.")).toBeVisible();
   assert.equal((await fetch(base + "/mcp", { method: "POST", headers })).status, 401);
   await expect(page.getByText("Codex is connected.")).toBeVisible();
-  assert.equal((await codex.listTools()).tools.length, 5);
+  assert.ok((await codex.listTools()).tools.some(tool => tool.name === "search_items"));
   await page.getByRole("button", { name: "Disconnect all Codex sessions" }).click();
   await expect(page.getByText("Codex is disconnected.")).toBeVisible();
   assert.equal((await fetch(base + "/mcp", { method: "POST", headers: codexHeaders })).status, 401);

@@ -65,12 +65,14 @@ for the user to review; they must not create, edit, or delete items or spending.
 Leave missing values missing instead of guessing. Keep real email contents out of
 logs, fixtures, and tests; use invented examples.
 
-An assistant the user is chatting with, connected through MCP, may also approve a
-draft after the user confirms it in that chat. Keep approval in its own tool, marked
-so clients ask before each use. Approve one draft at a time, only at the revision
-the user was shown. MCP tools must not delete records or change existing items or
-spending. The server cannot verify that the user confirmed, so do not widen this
-exception without the user's agreement.
+A chat assistant connected through MCP may read automatically within the
+permissions granted at sign-in. For each creation or edit, show the exact
+preview and wait for explicit confirmation in that chat. Edits must show
+before and after. Use a separate approval tool marked to ask every time,
+bound to that account, action and preview. Reject stale edits and review
+again. Approve one draft at a time, only at the revision shown. Never delete
+records, modify existing spending or approve from unattended tasks. The
+server cannot verify what the user said in chat.
 
 ## Submission retry baseline
 
