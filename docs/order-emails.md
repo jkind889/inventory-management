@@ -62,7 +62,8 @@ Replacing an address names the old one, so a repeat has no effect.
 
 ## Setup
 
-1. Apply `supabase/migrations/20261231220000_order_emails.sql`.
+1. Apply `supabase/migrations/20261231220000_order_emails.sql`. This is done for the
+   configured hosted project.
 2. In Resend, find the receiving domain under **Emails > Receiving**.
 3. In Resend, make sure the webhook points to
    `https://<app>/api/reminders/webhook` and includes `email.received`.

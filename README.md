@@ -189,7 +189,7 @@ After signing in, choose **Spending** in the sidebar or mobile navigation. The i
 
 ### Order email
 
-Forwarded order confirmations become drafts. See [setup, privacy, and failure handling](docs/order-emails.md). Apply migration `20261231220000_order_emails.sql` before deploying; it has not been applied to the hosted project. Without `INBOUND_EMAIL_DOMAIN`, `ANTHROPIC_API_KEY`, and a full-access `RESEND_API_KEY`, the feature stays off and the rest of the app is unaffected.
+Forwarded order confirmations become drafts. See [setup, privacy, and failure handling](docs/order-emails.md). Migration `20261231220000_order_emails.sql` is applied to the hosted project; apply it to any other database before deploying. Without `INBOUND_EMAIL_DOMAIN`, `ANTHROPIC_API_KEY`, and a full-access `RESEND_API_KEY`, the feature stays off and the rest of the app is unaffected.
 
 ## Editorial layout and Future Wants
 
