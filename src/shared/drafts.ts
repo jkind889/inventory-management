@@ -19,6 +19,8 @@ export const draftInput = z.object({
   orderNumber: z.string().trim().min(1).max(100).nullable().default(null),
   occurredOn: calendarDate.nullable().default(null),
   currency: z.enum(currencies).nullable().default(null),
+  // The total printed on the order. It is shown for comparison and never recorded.
+  listedTotalMinor: z.number().int().min(0).max(maxAmount).nullable().default(null),
   lines: z.array(draftLineInput).max(MAX_DRAFT_LINES).default([]),
 }).strict().refine(draft => draft.merchant !== null || draft.orderNumber !== null || draft.lines.length > 0, "A draft needs a store, order number, or line.");
 export type DraftInput = z.infer<typeof draftInput>;
@@ -50,6 +52,7 @@ export type DraftLine = { id: string; name: string | null; amountMinor: number |
 export type PurchaseDraft = {
   id: string; source: DraftSource; merchant: string | null; orderNumber: string | null;
   occurredOn: string | null; currency: (typeof currencies)[number] | null;
+  listedTotalMinor: number | null;
   status: "pending" | "approved" | "dismissed"; revision: number; createdAt: string; lines: DraftLine[];
 };
 export type DraftOutcome = "created" | "merged" | "unchanged" | "already_reviewed";

@@ -109,11 +109,14 @@ Account endpoints require `Authorization: Bearer <Supabase access token>`. The i
 | POST /api/subscriptions/:id/edit, /advance, /stop | Revision-checked tracking actions; each requires an idempotency key. |
 | POST /api/reminders/preferences | Opt in/out of email; requires revision and idempotency key. |
 | POST /api/internal/reminders/run | Secret-protected background processing. |
-| POST /api/reminders/webhook | Signed Resend delivery events. |
+| POST /api/reminders/webhook | Signed Resend events: reminder delivery and received order email. |
 | GET, POST /api/reminders/unsubscribe | Signed confirmation and email opt-out. |
 | GET /api/drafts | Purchases waiting for review, newest first. |
 | POST /api/drafts | Create a manual draft, or add to the matching order; requires an idempotency key. |
 | POST /api/drafts/:id/approve, /dismiss | Revision-checked review of a whole draft; each requires an idempotency key. |
+| GET /api/drafts/email | Private forwarding address and recent order emails. |
+| POST /api/drafts/email/address | Create the address, or replace the one named in `replacing`. |
+| POST /api/drafts/email/sync, /messages/:id/retry | Find missed emails and read waiting ones; retry a failed one. |
 | GET /api/health | Process health; does not claim database readiness. |
 | POST /api/profile/bootstrap | Create a profile and seven starter categories once. Body: `{}` or currency/timezone preferences. |
 | GET /api/categories | Active categories belonging to the account. |
@@ -183,6 +186,10 @@ After signing in, choose **Spending** in the sidebar or mobile navigation. The i
 ## Drafts
 
 **Drafts** holds purchases that need review before they become items or spending. See [the draft contract](docs/drafts.md). Migration `20261231120000_purchase_drafts.sql` is applied to the hosted project; apply it to any other database before deploying this feature. Run `npm run test:drafts` against a local preview for the browser checks.
+
+### Order email
+
+Forwarded order confirmations become drafts. See [setup, privacy, and failure handling](docs/order-emails.md). Apply migration `20261231220000_order_emails.sql` before deploying; it has not been applied to the hosted project. Without `INBOUND_EMAIL_DOMAIN`, `ANTHROPIC_API_KEY`, and a full-access `RESEND_API_KEY`, the feature stays off and the rest of the app is unaffected.
 
 ## Editorial layout and Future Wants
 

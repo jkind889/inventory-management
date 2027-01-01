@@ -30,10 +30,12 @@
     "test:drafts": "node tests/drafts.browser.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
     "@supabase/supabase-js": "2.117.2",
     "drizzle-orm": "0.45.3",
     "fflate": "0.8.3",
     "hono": "4.13.12",
+    "html-to-text": "10.0.1",
     "ipaddr.js": "2.5.0",
     "next": "16.3.8",
     "papaparse": "5.7.0",
@@ -47,6 +49,7 @@
   "devDependencies": {
     "@playwright/test": "1.64.1",
     "@tailwindcss/postcss": "4.3.3",
+    "@types/html-to-text": "9.0.4",
     "@types/node": "26.6.3",
     "@types/papaparse": "5.5.2",
     "@types/react": "19.3.0",

@@ -64,6 +64,7 @@ export const purchaseDrafts = appSchema.table("purchase_drafts", {
   merchant: text("merchant"), orderNumber: text("order_number"), occurredOn: date("occurred_on"),
   currency: text("currency", { enum: ["USD", "EUR", "GBP", "CAD", "AUD"] }),
   status: text("status", { enum: ["pending", "approved", "dismissed"] }).notNull().default("pending"),
+  listedTotalMinor: bigint("listed_total_minor", { mode: "number" }),
   revision: integer("revision").notNull().default(1),
   reviewedAt: timestamp("reviewed_at", { withTimezone: true, mode: "string" }), ...audit(),
   // The migration owns these expressions.
@@ -74,6 +75,18 @@ export const purchaseDraftLines = appSchema.table("purchase_draft_lines", {
   id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull(), draftId: uuid("draft_id").notNull(),
   position: smallint("position").notNull(), name: text("name"), amountMinor: bigint("amount_minor", { mode: "number" }),
   suggestedCategoryId: uuid("suggested_category_id"),
+});
+export const orderAddresses = appSchema.table("order_addresses", {
+  userId: uuid("user_id").primaryKey(), localPart: text("local_part").notNull(),
+  syncedAt: timestamp("synced_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(), ...audit(),
+});
+export const orderEmails = appSchema.table("order_emails", {
+  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull(), providerId: text("provider_id").notNull(),
+  sender: text("sender").notNull(), subject: text("subject").notNull(),
+  receivedAt: timestamp("received_at", { withTimezone: true, mode: "string" }).notNull(),
+  status: text("status", { enum: ["pending", "processing", "drafted", "not_order", "failed"] }).notNull().default("pending"),
+  note: text("note"), attempts: smallint("attempts").notNull().default(0),
+  leaseUntil: timestamp("lease_until", { withTimezone: true, mode: "string" }), draftId: uuid("draft_id"), ...audit(),
 });
 export type OperationResults = {
   draft_create: { draft: PurchaseDraft; outcome: DraftOutcome };

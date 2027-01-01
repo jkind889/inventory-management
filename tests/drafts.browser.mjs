@@ -37,7 +37,7 @@ try {
   const seed = body => request(session, "/drafts", "POST", body);
   await seed({ merchant: "Old shop", orderNumber: "DISMISS-1", lines: [{ name: "Unwanted thing", amountMinor: 100 }] });
   await seed({ merchant: "Euro Books", orderNumber: "EU-7", occurredOn: "2026-10-05", currency: "EUR", lines: [{ name: "Atlas", amountMinor: 2500 }] });
-  await seed({ merchant: "Example Shop", orderNumber: "AB-1234", lines: [
+  await seed({ merchant: "Example Shop", orderNumber: "AB-1234", listedTotalMinor: 5200, lines: [
     { name: "Desk lamp", amountMinor: 4500, suggestedCategoryId: furniture.id }, { name: "Light bulbs" }, { amountMinor: 300 }] });
 
   browser = await chromium.launch({ headless: true, channel: process.env.UI_TEST_BROWSER_CHANNEL || "chrome" });
@@ -56,6 +56,19 @@ try {
     loseApproval = false;
     assert.equal((await route.fetch()).status(), 201);
     return route.abort("failed");
+  });
+  // The provider and model are never contacted here; only their API shape is used.
+  let emailState = { available: true, address: null, messages: [] };
+  const message = (id, subject, status, note = null) => ({ id, sender: "orders@example.example", subject, receivedAt: "2026-12-30T17:00:00Z", status, note });
+  await context.route("**/api/drafts/email**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/address")) emailState = { ...emailState, address: `orders-${(route.request().postDataJSON().replacing ? "cd" : "ab").repeat(16)}@in.example` };
+    if (path.endsWith("/sync")) {
+      emailState.messages = [message("1", "Gmail Forwarding Confirmation", "not_order", "gmail_code:123456789"), message("2", "Your order has shipped", "drafted", "merged"), message("3", "Order confirmation", "failed", "reader_unavailable")];
+      return route.fulfill({ json: { drafted: 0, waiting: 0 } });
+    }
+    if (path.endsWith("/retry")) { emailState.messages[2] = message("3", "Order confirmation", "drafted"); return route.fulfill({ json: { drafted: 1, waiting: 0 } }); }
+    return route.fulfill({ json: emailState });
   });
   const noOverflow = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, "Horizontal page overflow");
   const tab = page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Drafts/ });
@@ -88,6 +101,7 @@ try {
   assert.equal(approvals.length, 0);
   await line(2).getByRole("button", { name: "Spending only" }).click();
   await expect(review.locator(".draft-total")).toHaveText("2 of 3 kept · $54.00");
+  await expect(review.locator(".draft-listed-total")).toHaveText("The order total is $52.00. You’re recording $2.00 more.");
   await review.getByRole("button", { name: "Approve" }).click();
   await expect(review.getByRole("alert")).toBeVisible();
   await expect(line(2).getByLabel(/^Price/)).toHaveValue("9.00");
@@ -131,6 +145,26 @@ try {
   await line(3).getByRole("button", { name: "Remove line 3" }).click();
   await expect(line(3)).toHaveCount(0);
   await noOverflow();
+
+  await page.getByRole("button", { name: "Order email" }).click();
+  const dialog = page.getByRole("dialog", { name: "Order email" });
+  await dialog.getByRole("button", { name: "Create address" }).click();
+  await expect(dialog.getByLabel("Your forwarding address")).toHaveValue(`orders-${"ab".repeat(16)}@in.example`);
+  await dialog.getByRole("button", { name: "Check now" }).click();
+  await expect(dialog.getByText("Gmail confirmation code: 123456789")).toBeVisible();
+  await noOverflow();
+  await page.screenshot({ path: `${evidence}/order-email-mobile.png` });
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await expect(dialog.getByText("Draft ready")).toBeVisible();
+  await dialog.getByRole("button", { name: "Replace address" }).click();
+  await dialog.getByRole("button", { name: "Replace it" }).click();
+  await expect(dialog.getByLabel("Your forwarding address")).toHaveValue(/^orders-cdcd/);
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.screenshot({ path: `${evidence}/order-email-desktop.png` });
+  await dialog.getByRole("button", { name: "Close dialog" }).click();
+  // New drafts must not discard an open review.
+  await expect(page.locator(".notice")).toContainText("New drafts arrived.");
+  await expect(line(2).getByLabel(/^Name/)).toHaveValue("Bookmark");
 
   await page.setViewportSize({ width: 800, height: 1000 });
   await noOverflow();
