@@ -3,7 +3,7 @@ import { config } from "dotenv";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getDatabase, withUser } from "../src/server/db/client";
-import { grants } from "../src/server/mcp/schema";
+import { grants, codexGrants } from "../src/server/mcp/schema";
 import { authenticateMcp, consent, exchange, mcpChallenge, resourceMetadata, serverMetadata } from "../src/server/mcp/auth";
 
 vi.mock("../src/server/api/auth", () => ({ verifyToken: async (token: string) => token === "login" ? account : null }));
@@ -26,7 +26,7 @@ const issue = (params: Record<string, string>, basic = false) => exchange(new Re
 const identify = (token: string) => authenticateMcp(new Request(origin + "/mcp", { headers: { Authorization: "Bearer " + token } }));
 const enabled = !!process.env.DATABASE_ADMIN_URL;
 if (!enabled && process.env.REQUIRE_DATABASE_TESTS === "1") throw new Error("Missing local database settings.");
-describe.skipIf(!enabled)("Claude OAuth with local Postgres", () => {
+describe.skipIf(!enabled)("Assistant OAuth with local Postgres", () => {
   let admin: ReturnType<typeof postgres>;
   beforeAll(async () => {
     for (const url of [process.env.DATABASE_ADMIN_URL!, process.env.DATABASE_URL!])
@@ -63,7 +63,7 @@ describe.skipIf(!enabled)("Claude OAuth with local Postgres", () => {
       headers: { Authorization: "Bearer login" },
     }))).json();
     const redirect = new URL((await (await authorize()).json()).redirect);
-    expect(await status()).toEqual({ connected: false });
+    expect(await status()).toEqual({ connected: false, codexConnected: false });
     const code = redirect.searchParams.get("code")!;
     expect(redirect.origin + redirect.pathname).toBe(callback);
     expect(await identify(code)).toBeNull();
@@ -76,7 +76,7 @@ describe.skipIf(!enabled)("Claude OAuth with local Postgres", () => {
     expect(responses.map(r => r.status).sort()).toEqual([200, 400]);
     const tokens = await responses.find(r => r.ok)!.json();
     expect(await identify(tokens.access_token)).toBe(account);
-    expect(await status()).toEqual({ connected: true });
+    expect(await status()).toEqual({ connected: true, codexConnected: false });
     expect(await identify(tokens.access_token.replace(account, other))).toBeNull();
     expect(await identify(tokens.refresh_token)).toBeNull();
     expect(await identify("login")).toBeNull();
@@ -90,8 +90,45 @@ describe.skipIf(!enabled)("Claude OAuth with local Postgres", () => {
       method: "DELETE", headers: { Authorization: "Bearer login" },
     }));
     expect(disconnected.status).toBe(204);
-    expect(await status()).toEqual({ connected: false });
+    expect(await status()).toEqual({ connected: false, codexConnected: false });
     expect(await identify(next.access_token)).toBeNull();
     expect((await issue({ ...refresh, refresh_token: next.refresh_token })).status).toBe(400);
+  });
+  it("binds Codex to the original loopback callback and isolates its grant from Claude", async () => {
+    const client_id = "inventory-codex", redirect_uri = "http://127.0.0.1:47123/callback/abc-123";
+    for (const uri of [callback, "http://localhost.example:123/callback", "http://127.0.0.1:123/callback?next=x",
+      "http://127.0.0.1:123/other", "http://127.0.0.1:99999/callback", "http://localhost:123@elsewhere.example/callback"]) {
+      expect((await authorize({ client_id, redirect_uri: uri })).status).toBe(400);
+    }
+    const getCode = async (fields = {}) => new URL((await (await authorize(fields)).json()).redirect).searchParams.get("code")!;
+    const claudeCode = await getCode();
+    const code = await getCode({ client_id, redirect_uri });
+    const exchangeCodex = (params: Record<string, string>) => exchange(new Request(origin + "/oauth/token", {
+      method: "POST", body: new URLSearchParams({ client_id, ...params }),
+    }));
+    const request = { grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri };
+    expect((await exchangeCodex({ ...request, redirect_uri: redirect_uri.replace("47123", "47124") })).status).toBe(400);
+    expect((await exchangeCodex({ ...request, code: claudeCode })).status).toBe(400);
+    expect((await issue({ ...request, redirect_uri: callback })).status).toBe(400);
+    const claude = await (await issue({ ...request, code: claudeCode, redirect_uri: callback })).json();
+    const codex = await (await exchangeCodex(request)).json();
+    expect(await identify(claude.access_token)).toBe(account);
+    expect(await identify(codex.access_token)).toBe(account);
+    expect((await exchangeCodex(request)).status).toBe(400);
+    expect(await withUser(getDatabase(), other, tx => tx.select().from(codexGrants))).toEqual([]);
+    const refresh = { grant_type: "refresh_token", refresh_token: codex.refresh_token };
+    expect((await issue(refresh)).status).toBe(400);
+    const rotated = await (await exchangeCodex(refresh)).json();
+    expect(await identify(rotated.access_token)).toBe(account);
+    expect(await identify(codex.access_token)).toBeNull();
+    expect((await exchangeCodex(refresh)).status).toBe(400);
+    const disconnect = (client: string) => consent(new Request(origin + "/oauth/consent?client=" + client, {
+      method: "DELETE", headers: { Authorization: "Bearer login" },
+    }));
+    expect((await disconnect("unknown")).status).toBe(400);
+    expect((await disconnect("codex")).status).toBe(204);
+    expect(await identify(rotated.access_token)).toBeNull();
+    expect(await identify(claude.access_token)).toBe(account);
+    await disconnect("claude");
   });
 });
