@@ -9,6 +9,7 @@ import { renewalOn, subscriptionCreateInput, subscriptionEditInput, subscription
 import { MAX_ITEM_TAGS, tagNamesInput } from "../../shared/tags";
 import type { Database, UserTransaction } from "../db/client";
 import { categories, items, profiles, subscriptions } from "../db/schema";
+import type { Change } from "./changes";
 import type { CheckPreview } from "../services/collection-tools";
 import { createInventoryService } from "../services/inventory";
 import { checkRenewalDate, createSubscriptionService, scheduleValues } from "../services/subscriptions";
@@ -176,5 +177,28 @@ export function registerManagementReads(server: McpServer, db: Database, userId:
       ...subscriptionSnapshot(row), itemId: row.itemId, name: row.name, categoryId: row.categoryId, state: row.state,
     }));
     return { today, attentionCount, total: data.length, offset, limit: 20, data: page };
+  }));
+}
+
+// Subscription setup can also create an owned item. Check both when proposing
+// and applying, since another session can finish a review for the same owner.
+export function managementForSession(canCreateItems: boolean): Change[] {
+  if (canCreateItems) return managementChanges;
+  const check = (summary: Summary) => {
+    if (summary.createsItem === true) throw new HTTPException(403, {
+      message: "Choose an existing item or reconnect with permission to add items.",
+    });
+  };
+  return managementChanges.map(change => ({
+    ...change,
+    async preview(tx, userId, input) {
+      const summary = await change.preview(tx, userId, input);
+      check(summary);
+      return summary;
+    },
+    async apply(db, userId, key, input, summary) {
+      check(summary);
+      return change.apply(db, userId, key, input, summary);
+    },
   }));
 }

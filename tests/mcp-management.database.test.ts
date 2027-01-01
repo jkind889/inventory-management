@@ -7,7 +7,7 @@ import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createDatabase, withUser } from "../src/server/db/client";
-import { managementChanges, registerManagementReads } from "../src/server/mcp/management";
+import { managementChanges, managementForSession, registerManagementReads } from "../src/server/mcp/management";
 import { createInventoryService } from "../src/server/services/inventory";
 import { createSubscriptionService } from "../src/server/services/subscriptions";
 
@@ -62,6 +62,14 @@ describe.skipIf(!enabled)("MCP management approvals", () => {
   const createItem = async () => (await inventory.existingItem(user, randomUUID(), {
     name: "Example", categoryId, description: null, acquiredOn: null,
   })).item.id;
+
+  it("requires entry permission even when approving another session's new subscription item", async () => {
+    const limited = managementForSession(false).find(change => change.name === "create_reminder")!;
+    const input = { subscription: { name: "New membership", categoryId, schedule } };
+    const summary = await withUser(connection.db, user, tx => tool("create_reminder").preview(tx, user, input));
+    await expect(withUser(connection.db, user, tx => limited.preview(tx, user, input))).rejects.toMatchObject({ status: 403 });
+    await expect(limited.apply(connection.db, user, randomUUID(), input, summary)).rejects.toMatchObject({ status: 403 });
+  });
 
   it("isolates accounts and preserves original spending when moving an item", async () => {
     const { item } = await inventory.purchase(user, randomUUID(), { name: "Camera", categoryId, amountMinor: 300,

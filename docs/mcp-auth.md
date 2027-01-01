@@ -59,6 +59,9 @@ access. Refresh preserves the exact approved set. The server registers only
 tools in that set. See [drafts](drafts.md) and [discovery](mcp-discovery.md)
 for `drafts` and `inventory.read`. Choose `inventory.create` for
 [conversational entry and first-cover photos](mcp-entry.md).
+Choose `inventory.manage` for [item edits, tags, subscriptions and reminders](mcp-management.md).
+This includes reading schedules and viewing the current values in an edit preview.
+Creating a new item during subscription setup also requires `inventory.create`.
 Use `nextRequestKey` from any read or `start_request` to prepare a new change.
 An approval accepts only the matching preview ID. Reuse it on an uncertain retry. Access
 tokens last one hour. Each refresh replaces both tokens and extends the refresh

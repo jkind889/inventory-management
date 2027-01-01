@@ -63,7 +63,7 @@ try {
   await client.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers } }));
   const codexCallback = "http://127.0.0.1:47831/callback/test";
   const codexParams = new URLSearchParams(params);
-  codexParams.set("scope", "drafts inventory.read inventory.create");
+  codexParams.set("scope", "drafts inventory.read inventory.create inventory.manage");
   codexParams.set("client_id", "inventory-codex");
   codexParams.set("redirect_uri", codexCallback);
   codexParams.set("state", randomUUID());
@@ -76,6 +76,7 @@ try {
   await expect(read).not.toBeChecked();
   await read.check();
   await page.getByRole("checkbox", { name: /Add items/ }).check();
+  await page.getByRole("checkbox", { name: /Edit items/ }).check();
   await fits();
   await fits();
   await page.getByRole("button", { name: "Allow access" }).click();
@@ -156,6 +157,26 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   await fits();
   await page.setViewportSize({ width: 375, height: 812 });
+  const changes = async (name, input) => invoke(name, { requestKey: randomUUID(), input });
+  const itemId = saved.item.id;
+  const rename = await changes("update_item", { itemId, changes: { name: "Travel bag" } });
+  assert.equal(rename.summary.before.name, item.name);
+  assert.equal(rename.summary.after.name, "Travel bag");
+  const obsolete = await changes("manage_tags", { itemId, tags: ["old"] });
+  assert.equal((await invoke("get_item", { itemId })).item.name, item.name);
+  await invoke("approve_update_item", { previewId: rename.previewId });
+  assert.equal((await invoke("get_item", { itemId })).item.name, "Travel bag");
+  assert.ok((await codex.callTool({ name: "approve_manage_tags", arguments: { previewId: obsolete.previewId } })).isError);
+  const tags = await changes("manage_tags", { itemId, tags: ["travel"] });
+  await invoke("approve_manage_tags", { previewId: tags.previewId });
+  const reminder = await changes("create_reminder", { subscription: { itemId, schedule: {
+    amountMinor: 700, intervalUnit: "year", billingAnchorOn: "2028-01-15", nextPeriod: 0,
+    reminderDays: 7, emailEnabled: false, serviceUrl: null,
+  } } });
+  assert.equal((await invoke("list_subscriptions")).total, 0);
+  await invoke("approve_create_reminder", { previewId: reminder.previewId });
+  assert.equal((await invoke("list_subscriptions")).total, 1);
+  assert.equal((await invoke("get_spending_summary")).grossSpendingMinor, "4500");
   await page.goto(base);
   await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Drafts/ }).click();
   await page.getByRole("button", { name: "Assistants", exact: true }).click();

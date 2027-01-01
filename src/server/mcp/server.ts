@@ -3,6 +3,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import type { McpScope } from "../../shared/mcp-scopes";
+import { managementForSession, registerManagementReads } from "./management";
 import { entryChanges } from "./entry";
 import { registerDiscovery } from "./discovery";
 import { registerChanges } from "./changes";
@@ -32,6 +33,10 @@ export function inventoryMcp(db: Database, userId: string, scopes: McpScope[]) {
   });
   if (scopes.includes("inventory.read")) registerDiscovery(server, db, userId, respond);
   if (scopes.includes("inventory.create")) registerChanges(server, db, userId, respond, entryChanges);
+  if (scopes.includes("inventory.manage")) {
+    registerManagementReads(server, db, userId, respond);
+    registerChanges(server, db, userId, respond, managementForSession(scopes.includes("inventory.create")));
+  }
   if (scopes.includes("drafts")) registerDrafts(server, db, userId);
   if (scopes.some(scope => scope === "inventory.create" || scope === "inventory.manage")) {
     server.registerTool("start_request", {
