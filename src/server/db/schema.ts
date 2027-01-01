@@ -1,5 +1,6 @@
 import type { Tag, TaggedItem } from "../../shared/tags";
 import { sql } from "drizzle-orm";
+import type { DraftApprovalResult, DraftOutcome, PurchaseDraft } from "../../shared/drafts";
 import { bigint, boolean, date, integer, jsonb, pgSchema, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { usageFrequencies, worthVerdicts } from "../../shared/reviews";
 import type { Subscription } from "../../shared/subscriptions";
@@ -57,7 +58,27 @@ export const itemPhotos = appSchema.table("item_photos", {
   cleanupCheckedAt: timestamp("cleanup_checked_at", { withTimezone: true, mode: "string" }),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
 });
+export const purchaseDrafts = appSchema.table("purchase_drafts", {
+  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull(),
+  source: text("source", { enum: ["manual", "email", "mcp"] }).notNull(),
+  merchant: text("merchant"), orderNumber: text("order_number"), occurredOn: date("occurred_on"),
+  currency: text("currency", { enum: ["USD", "EUR", "GBP", "CAD", "AUD"] }),
+  status: text("status", { enum: ["pending", "approved", "dismissed"] }).notNull().default("pending"),
+  revision: integer("revision").notNull().default(1),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true, mode: "string" }), ...audit(),
+  // The migration owns these expressions.
+  merchantKey: text("merchant_key").generatedAlwaysAs(sql`nullif(regexp_replace(lower(merchant), '[^[:alnum:]]', '', 'g'), '')`),
+  orderKey: text("order_key").generatedAlwaysAs(sql`nullif(regexp_replace(lower(order_number), '[^[:alnum:]]', '', 'g'), '')`),
+});
+export const purchaseDraftLines = appSchema.table("purchase_draft_lines", {
+  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull(), draftId: uuid("draft_id").notNull(),
+  position: smallint("position").notNull(), name: text("name"), amountMinor: bigint("amount_minor", { mode: "number" }),
+  suggestedCategoryId: uuid("suggested_category_id"),
+});
 export type OperationResults = {
+  draft_create: { draft: PurchaseDraft; outcome: DraftOutcome };
+  draft_approve: DraftApprovalResult;
+  draft_dismiss: { draftId: string };
   subscription_create: { subscription: Subscription };
   subscription_edit: { subscription: Subscription };
   subscription_advance: { subscription: Subscription };

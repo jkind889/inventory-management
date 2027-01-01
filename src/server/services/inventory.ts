@@ -3,7 +3,7 @@ import { tagNamesInput } from "../../shared/tags";
 import { and, asc, count, desc, eq, getTableColumns, gte, isNull, lte, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { z } from "zod";
-import type { Database } from "../db/client";
+import type { Database, UserTransaction } from "../db/client";
 import { withUser } from "../db/client";
 import { categories, itemReviews, items, profiles, transactions, tags } from "../db/schema";
 import { starterCategories } from "../../shared/collection";
@@ -11,6 +11,30 @@ import type { itemReviewInput } from "../../shared/contracts";
 import { withIdempotency } from "./idempotency";
 import { createCollectionTools, lockCollection, rememberCategory } from "./collection-tools";
 import type { ExpenseInput, PurchaseInput, bootstrapInput, existingItemInput, wantInput, wantsListInput, collectionInput, transactionListInput } from "../../shared/contracts";
+
+async function checkSpending(tx: UserTransaction, userId: string, input: ExpenseInput) {
+  const profile = await lockCollection(tx, userId);
+  if (profile.currency !== input.currency) throw new HTTPException(422, { message: "Use your profile's reporting currency." });
+  const [category] = await tx.select({ id: categories.id }).from(categories).where(and(eq(categories.userId, userId), eq(categories.id, input.categoryId), isNull(categories.archivedAt)));
+  if (!category) throw new HTTPException(422, { message: "Choose an active category from your collection." });
+}
+// Shared by direct entry and draft approval. Call inside an idempotent transaction.
+export async function recordPurchase(tx: UserTransaction, userId: string, input: PurchaseInput, tagNames: string[]) {
+  await checkSpending(tx, userId, input);
+  const [item] = await tx.insert(items).values({ userId, name: input.name, categoryId: input.categoryId, acquiredOn: input.occurredOn }).returning();
+  const [transaction] = await tx.insert(transactions).values({
+    userId, itemId: item.id, categoryId: input.categoryId, amountMinor: input.amountMinor,
+    currency: input.currency, occurredOn: input.occurredOn, merchant: input.merchant, note: input.note,
+  }).returning();
+  await rememberCategory(tx, userId, input.categoryId);
+  return { item: { ...item, tags: await replaceTags(tx, userId, item.id, tagNames) }, transaction };
+}
+export async function recordExpense(tx: UserTransaction, userId: string, input: ExpenseInput) {
+  await checkSpending(tx, userId, input);
+  const [transaction] = await tx.insert(transactions).values({ userId, itemId: null, ...input }).returning();
+  await rememberCategory(tx, userId, input.categoryId);
+  return transaction;
+}
 
 export function createInventoryService(db: Database) {
   return {
@@ -159,35 +183,11 @@ export function createInventoryService(db: Database) {
     },
     async purchase(userId: string, key: string, input: PurchaseInput) {
       const { names, receipt } = creationTags(input);
-      const result = await withIdempotency(db, userId, key, "purchase", receipt, async tx => {
-        await lockCollection(tx, userId);
-        const [profile] = await tx.select().from(profiles).where(eq(profiles.userId, userId));
-        if (!profile) throw new HTTPException(409, { message: "Set up your profile first." });
-        if (profile.currency !== input.currency) throw new HTTPException(422, { message: "Use your profile's reporting currency." });
-        const [category] = await tx.select({ id: categories.id }).from(categories).where(and(eq(categories.userId, userId), eq(categories.id, input.categoryId), isNull(categories.archivedAt)));
-        if (!category) throw new HTTPException(422, { message: "Choose an active category from your collection." });
-        const [item] = await tx.insert(items).values({ userId, name: input.name, categoryId: input.categoryId, acquiredOn: input.occurredOn }).returning();
-        const [transaction] = await tx.insert(transactions).values({
-          userId, itemId: item.id, categoryId: input.categoryId, amountMinor: input.amountMinor,
-          currency: input.currency, occurredOn: input.occurredOn, merchant: input.merchant, note: input.note,
-        }).returning();
-        await rememberCategory(tx, userId, input.categoryId);
-        return { item: { ...item, tags: await replaceTags(tx, userId, item.id, names) }, transaction };
-      });
+      const result = await withIdempotency(db, userId, key, "purchase", receipt, tx => recordPurchase(tx, userId, input, names));
       return { ...result, item: { ...result.item, tags: result.item.tags ?? [] } };
     },
     expense(userId: string, key: string, input: ExpenseInput) {
-      return withIdempotency(db, userId, key, "expense", input, async tx => {
-        await lockCollection(tx, userId);
-        const [profile] = await tx.select().from(profiles).where(eq(profiles.userId, userId));
-        if (!profile) throw new HTTPException(409, { message: "Set up your profile first." });
-        if (profile.currency !== input.currency) throw new HTTPException(422, { message: "Use your profile's reporting currency." });
-        const [category] = await tx.select({ id: categories.id }).from(categories).where(and(eq(categories.userId, userId), eq(categories.id, input.categoryId), isNull(categories.archivedAt)));
-        if (!category) throw new HTTPException(422, { message: "Choose an active category from your collection." });
-        const [transaction] = await tx.insert(transactions).values({ userId, itemId: null, ...input }).returning();
-        await rememberCategory(tx, userId, input.categoryId);
-        return { transaction };
-      });
+      return withIdempotency(db, userId, key, "expense", input, async tx => ({ transaction: await recordExpense(tx, userId, input) }));
     },
     transactionHistory(userId: string, input: z.infer<typeof transactionListInput>) {
       return withUser(db, userId, async tx => {

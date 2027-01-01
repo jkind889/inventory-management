@@ -80,6 +80,11 @@ configured hosted project.
 
 Photo mutations use `photo_upload`, `photo_import`, `photo_complete`, and `photo_remove` receipts. Include the target item and upload/expected cover in validated receipt content. Storage writes remain outside database transactions; completion verifies immutable original bytes and atomically swaps the cover. URL-import retries first verify stored bytes, and any source re-download must match the original reservation checksum. See [item-photos.md](item-photos.md) for recovery and cleanup. Migrations `20261008221402_item_cover_photos.sql` and `20261009013445_item_photo_imports.sql` are applied locally and to the configured hosted project.
 
+Draft creation, approval, and dismissal use `draft_create`, `draft_approve`, and
+`draft_dismiss` receipts. Approval and dismissal receipts include the draft ID
+and revision. Automated callers must derive a stable key from the provider's
+message ID so a redelivered message replays. See [drafts.md](drafts.md).
+
 Tag saves use `item_tags` receipts with the target item and sorted normalized tag
 names. Creation flows attach tags within their existing transaction; omitted or
 empty tags retain historical hashes. Old saved results without tags replay with
