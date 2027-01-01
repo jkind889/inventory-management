@@ -182,7 +182,7 @@ After signing in, choose **Spending** in the sidebar or mobile navigation. The i
 
 ## Drafts
 
-**Drafts** holds purchases that need review before they become items or spending. See [the draft contract](docs/drafts.md). Apply migration `20261231120000_purchase_drafts.sql` before deploying this feature; it has not been applied to the hosted project. Run `npm run test:drafts` against a local preview for the browser checks.
+**Drafts** holds purchases that need review before they become items or spending. See [the draft contract](docs/drafts.md). Migration `20261231120000_purchase_drafts.sql` is applied to the hosted project; apply it to any other database before deploying this feature. Run `npm run test:drafts` against a local preview for the browser checks.
 
 ## Editorial layout and Future Wants
 

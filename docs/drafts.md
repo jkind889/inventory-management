@@ -71,4 +71,4 @@ gone, and that account no longer remembers which orders were reviewed.
 
 Apply `supabase/migrations/20261231120000_purchase_drafts.sql` before deploying
 this code. It adds two tables with RLS and three operation types, and changes no
-existing rows. It has not been applied to the hosted project.
+existing rows. It is applied to the configured hosted project.
