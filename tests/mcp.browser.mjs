@@ -126,7 +126,7 @@ try {
   assert.equal((await fetch(base + "/mcp", { method: "POST", headers })).status, 401);
   await expect(page.getByText("Codex is connected.")).toBeVisible();
   assert.equal((await codex.listTools()).tools.length, 5);
-  await page.getByRole("button", { name: "Disconnect Codex" }).click();
+  await page.getByRole("button", { name: "Disconnect all Codex sessions" }).click();
   await expect(page.getByText("Codex is disconnected.")).toBeVisible();
   assert.equal((await fetch(base + "/mcp", { method: "POST", headers: codexHeaders })).status, 401);
   console.log("Claude and Codex consent, shared draft review, retry and independent disconnect passed.");

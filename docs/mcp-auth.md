@@ -1,9 +1,11 @@
 # Connect Claude and Codex to purchase drafts
 
 Apply `supabase/migrations/20270101051705_draft_replacement.sql` followed by
-`supabase/migrations/20270101051706_mcp_grants.sql` and then
-`supabase/migrations/20270101192457_codex_grants.sql` before deploying the connector.
-All three are applied to the hosted project. Keep the Supabase OAuth server and
+`supabase/migrations/20270101051706_mcp_grants.sql` followed by
+`supabase/migrations/20270101192457_codex_grants.sql`, then
+`supabase/migrations/20270101201512_codex_sessions.sql` immediately before
+deploying multi-session support. Existing tokens survive the migration.
+Older builds cannot start new Codex sign-ins after the key changes. Keep the Supabase OAuth server and
 dynamic client registration off. The inventory server issues its own credentials.
 
 ## Production setup
@@ -54,9 +56,11 @@ tokens last one hour. Each refresh replaces both tokens and extends the refresh
 window to 90 days. Only credential digests are stored. If a token exchange
 succeeds but the response is lost, reconnect to issue fresh credentials.
 
-Each inventory account can have one Claude and one Codex connection.
-Reconnecting one client replaces only that client’s grant. Disconnecting in the inventory app invalidates that client’s tokens and
-any pending code immediately. Signing out of the website alone leaves Claude connected.
+Each account can have one Claude connection and multiple Codex sessions.
+Sign in separately on each computer. Each Codex session refreshes independently.
+Reconnecting Claude replaces only its own grant. Disconnecting Codex under
+Drafts → Assistants revokes all Codex tokens and pending codes for the account.
+Signing out of the website alone leaves assistant connections active.
 Rotating the configured secret and redeploying invalidates credentials for all
 accounts on that deployment. Reconnect using the new secret.
 
