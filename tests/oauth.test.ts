@@ -1,0 +1,97 @@
+import { createHash, randomUUID } from "node:crypto";
+import { config } from "dotenv";
+import postgres from "postgres";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { getDatabase, withUser } from "../src/server/db/client";
+import { grants } from "../src/server/mcp/schema";
+import { authenticateMcp, consent, exchange, mcpChallenge, resourceMetadata, serverMetadata } from "../src/server/mcp/auth";
+
+vi.mock("../src/server/api/auth", () => ({ verifyToken: async (token: string) => token === "login" ? account : null }));
+config({ path: ".env.test.local", override: true, quiet: true });
+const account = randomUUID(), other = randomUUID(), origin = "https://inventory.example";
+const secret = randomUUID(), client = "test-claude", verifier = "x".repeat(64);
+const callback = "https://claude.ai/api/mcp/auth_callback";
+const query = {
+  response_type: "code", client_id: client, redirect_uri: callback, state: "opaque value", scope: "drafts",
+  code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url"), resource: origin + "/mcp",
+};
+const authorize = (changes = {}, allow = true, token = "login") => consent(new Request(origin + "/oauth/consent", {
+  method: "POST", headers: { Authorization: "Bearer " + token },
+  body: JSON.stringify({ query: "?" + new URLSearchParams({ ...query, ...changes }), allow }),
+}));
+const issue = (params: Record<string, string>, basic = false) => exchange(new Request(origin + "/oauth/token", {
+  method: "POST", body: new URLSearchParams({ ...(!basic && { client_id: client, client_secret: secret }), ...params }),
+  headers: basic ? { Authorization: "Basic " + Buffer.from(client + ":" + secret).toString("base64") } : {},
+}));
+const identify = (token: string) => authenticateMcp(new Request(origin + "/mcp", { headers: { Authorization: "Bearer " + token } }));
+const enabled = !!process.env.DATABASE_ADMIN_URL;
+if (!enabled && process.env.REQUIRE_DATABASE_TESTS === "1") throw new Error("Missing local database settings.");
+describe.skipIf(!enabled)("Claude OAuth with local Postgres", () => {
+  let admin: ReturnType<typeof postgres>;
+  beforeAll(async () => {
+    for (const url of [process.env.DATABASE_ADMIN_URL!, process.env.DATABASE_URL!])
+      if (!["localhost", "127.0.0.1"].includes(new URL(url).hostname)) throw new Error("Local tests only.");
+    vi.stubEnv("MCP_ORIGIN", origin);
+    vi.stubEnv("MCP_CLIENT_ID", client);
+    vi.stubEnv("MCP_CLIENT_SECRET", secret);
+    admin = postgres(process.env.DATABASE_ADMIN_URL!, { max: 1 });
+    await admin`insert into auth.users(id) values (${account}), (${other})`;
+    await admin`insert into app.profiles(user_id) values (${account}), (${other})`;
+  });
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    if (admin) {
+      await admin`delete from auth.users where id in (${account}, ${other})`;
+      await admin.end();
+    }
+  });
+  it("advertises the exact protected resource and requires a registered client", async () => {
+    expect(mcpChallenge()).toContain(origin + "/.well-known/oauth-protected-resource/mcp");
+    expect(await resourceMetadata().json()).toMatchObject({ resource: origin + "/mcp", authorization_servers: [origin] });
+    expect(await serverMetadata().json()).toMatchObject({ issuer: origin, code_challenge_methods_supported: ["S256"] });
+    expect((await authorize({}, true, "wrong")).status).toBe(401);
+    for (const values of [{ client_id: "another" }, { redirect_uri: callback + "/extra" },
+      { code_challenge_method: "plain" }, { resource: "https://elsewhere.example" }, { scope: "account" }])
+      expect((await authorize(values)).status).toBe(400);
+    const denied = new URL((await (await authorize({}, false)).json()).redirect);
+    expect(denied.searchParams.get("error")).toBe("access_denied");
+    expect(denied.searchParams.get("state")).toBe(query.state);
+    expect(denied.searchParams.has("code")).toBe(false);
+  });
+  it("binds code to PKCE, exchanges once, rotates credentials and disconnects", async () => {
+    const status = async () => (await consent(new Request(origin + "/oauth/consent", {
+      headers: { Authorization: "Bearer login" },
+    }))).json();
+    const redirect = new URL((await (await authorize()).json()).redirect);
+    expect(await status()).toEqual({ connected: false });
+    const code = redirect.searchParams.get("code")!;
+    expect(redirect.origin + redirect.pathname).toBe(callback);
+    expect(await identify(code)).toBeNull();
+    expect(await withUser(getDatabase(), other, tx => tx.select().from(grants))).toEqual([]);
+    const request = { grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: callback };
+    expect((await issue({ ...request, client_secret: "wrong" })).status).toBe(401);
+    expect((await issue({ ...request, code_verifier: "z".repeat(64) })).status).toBe(400);
+    expect((await issue({ ...request, redirect_uri: callback + "/" })).status).toBe(400);
+    const responses = await Promise.all([issue(request, true), issue(request, true)]);
+    expect(responses.map(r => r.status).sort()).toEqual([200, 400]);
+    const tokens = await responses.find(r => r.ok)!.json();
+    expect(await identify(tokens.access_token)).toBe(account);
+    expect(await status()).toEqual({ connected: true });
+    expect(await identify(tokens.access_token.replace(account, other))).toBeNull();
+    expect(await identify(tokens.refresh_token)).toBeNull();
+    expect(await identify("login")).toBeNull();
+    await admin`update app.mcp_grants set access_until = now() where user_id = ${account}`;
+    expect(await identify(tokens.access_token)).toBeNull();
+    const refresh = { grant_type: "refresh_token", refresh_token: tokens.refresh_token };
+    const next = await (await issue(refresh)).json();
+    expect((await issue(refresh)).status).toBe(400);
+    expect(await identify(next.access_token)).toBe(account);
+    const disconnected = await consent(new Request(origin + "/oauth/consent", {
+      method: "DELETE", headers: { Authorization: "Bearer login" },
+    }));
+    expect(disconnected.status).toBe(204);
+    expect(await status()).toEqual({ connected: false });
+    expect(await identify(next.access_token)).toBeNull();
+    expect((await issue({ ...refresh, refresh_token: next.refresh_token })).status).toBe(400);
+  });
+});

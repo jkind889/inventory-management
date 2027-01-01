@@ -1,6 +1,6 @@
 import type { Tag, TaggedItem } from "../../shared/tags";
 import { sql } from "drizzle-orm";
-import type { DraftApprovalResult, DraftOutcome, PurchaseDraft } from "../../shared/drafts";
+import type { DraftApproval, DraftApprovalResult, DraftOutcome, PurchaseDraft } from "../../shared/drafts";
 import { bigint, boolean, date, integer, jsonb, pgSchema, smallint, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { usageFrequencies, worthVerdicts } from "../../shared/reviews";
 import type { Subscription } from "../../shared/subscriptions";
@@ -90,6 +90,18 @@ export const orderEmails = appSchema.table("order_emails", {
 });
 export type OperationResults = {
   draft_create: { draft: PurchaseDraft; outcome: DraftOutcome };
+  draft_replace: { draft: PurchaseDraft };
+  draft_preview: {
+    draftId: string;
+    approval: DraftApproval;
+    summary: {
+      orderNumber: string | null;
+      listedTotalMinor: number | null;
+      categories: Record<string, string>;
+      skippedNames: (string | null)[];
+      totalMinor: number;
+    };
+  };
   draft_approve: DraftApprovalResult;
   draft_dismiss: { draftId: string };
   subscription_create: { subscription: Subscription };

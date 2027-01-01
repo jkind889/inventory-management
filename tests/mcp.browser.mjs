@@ -1,0 +1,102 @@
+// Real local Auth, browser consent, OAuth exchange and stateless MCP client.
+// Intercept the callback so test credentials never leave this machine.
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { chromium, expect } from "@playwright/test";
+import { createClient } from "@supabase/supabase-js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import postgres from "postgres";
+
+const { MCP_ORIGIN: base, MCP_CLIENT_ID: client_id, MCP_CLIENT_SECRET: client_secret,
+  NEXT_PUBLIC_SUPABASE_URL: url, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: key, DATABASE_ADMIN_URL: adminUrl } = process.env;
+for (const value of [base, url, adminUrl]) assert.ok(["localhost", "127.0.0.1"].includes(new URL(value).hostname));
+assert.ok(client_id && client_secret);
+const admin = postgres(adminUrl, { max: 1, onnotice: () => {} });
+const auth = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+const email = `mcp-${randomUUID()}@example.com`, password = "Aa1!" + randomUUID();
+const callback = "https://claude.ai/api/mcp/auth_callback";
+const verifier = randomUUID() + randomUUID();
+const params = new URLSearchParams({ client_id, redirect_uri: callback, response_type: "code", state: randomUUID(),
+  resource: base + "/mcp", scope: "drafts", code_challenge_method: "S256",
+  code_challenge: createHash("sha256").update(verifier).digest("base64url") });
+const client = new Client({ name: "inventory-local-test", version: "1" });
+let userId, browser;
+try {
+  const { data, error } = await auth.auth.signUp({ email, password });
+  assert.equal(error, null);
+  userId = data.user.id;
+  const bearer = { Authorization: "Bearer " + data.session.access_token };
+  const setup = await fetch(base + "/api/profile/bootstrap", { method: "POST", headers: { ...bearer, "Content-Type": "application/json" }, body: "{}" });
+  assert.ok(setup.ok);
+  const denied = await fetch(base + "/mcp", { method: "POST", headers: bearer });
+  assert.equal(denied.status, 401);
+  assert.ok(denied.headers.get("www-authenticate").includes(base + "/.well-known/oauth-protected-resource/mcp"));
+  browser = await chromium.launch({ channel: process.env.UI_TEST_BROWSER_CHANNEL || "chrome" });
+  const page = await browser.newPage();
+  await page.route("https://claude.ai/**", route => route.fulfill({ body: "Intercepted" }));
+  await page.goto(base + "/oauth/authorize?" + params);
+  await page.getByRole("button", { name: "Sign in to Inventory" }).click();
+  await page.locator('input[name="email"]').fill(email);
+  await page.locator('input[name="password"]').fill(password);
+  await page.getByRole("dialog").getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText(email)).toBeVisible();
+  const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await fits();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await fits();
+  await page.getByRole("button", { name: "Allow access" }).click();
+  await page.waitForURL(callback + "**", { timeout: 5000 });
+  const returned = new URL(page.url()).searchParams;
+  assert.equal(returned.get("state"), params.get("state"));
+  const exchange = await fetch(base + "/oauth/token", { method: "POST", body: new URLSearchParams({
+    client_id, client_secret, grant_type: "authorization_code", code: returned.get("code"), code_verifier: verifier, redirect_uri: callback,
+  }) });
+  assert.equal(exchange.status, 200);
+  const headers = { Authorization: "Bearer " + (await exchange.json()).access_token };
+  assert.equal((await fetch(base + "/api/categories", { headers })).status, 401);
+  await client.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers } }));
+  const tools = (await client.listTools()).tools;
+  assert.equal(tools.length, 5);
+  assert.equal(tools.find(t => t.name === "approve_draft").annotations.destructiveHint, true);
+  const call = async (name, args = {}) => {
+    const response = await client.callTool({ name, arguments: args });
+    assert.ok(!response.isError, response.content[0].text);
+    return JSON.parse(response.content[0].text);
+  };
+  const first = await call("list_drafts");
+  const suggestedCategoryId = first.result.categories[0].id;
+  const created = await call("create_draft", { requestKey: first.nextRequestKey, draft: {
+    merchant: "Example Shop", orderNumber: "EX-15", occurredOn: "2026-12-30", currency: "USD",
+    listedTotalMinor: 4500, lines: [{ name: "Outdoor goods" }],
+  } });
+  const draftId = created.result.draft.id;
+  const updated = await call("replace_draft", { requestKey: created.nextRequestKey, draftId, replacement: {
+    revision: 1, lines: [{ name: "Lantern", amountMinor: 4000, suggestedCategoryId }, { name: "Shipping", amountMinor: 500, suggestedCategoryId }],
+  } });
+  const preview = await call("preview_approval", { requestKey: updated.nextRequestKey, review: { draftId, revision: 2, actions: ["item", "expense"] } });
+  assert.equal(preview.result.summary.totalMinor, 4500);
+  const args = { previewId: preview.result.previewId };
+  assert.ok((await client.callTool({ name: "approve_draft", arguments: { ...args, amountMinor: 1 } })).isError);
+  const approved = await Promise.all([call("approve_draft", args), call("approve_draft", args)]);
+  assert.deepEqual(approved.map(a => a.result.replayed).sort(), [false, true]);
+  assert.equal(approved[0].result.itemIds.length, 1);
+  assert.equal(approved[0].result.transactionIds.length, 2);
+  assert.equal((await call("approve_draft", args)).result.replayed, true);
+  await page.goto(base);
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Drafts/ }).click();
+  await page.getByRole("button", { name: "Claude", exact: true }).click();
+  await expect(page.getByText(/Claude is connected/)).toBeVisible();
+  await fits();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await fits();
+  await page.getByRole("button", { name: "Disconnect Claude" }).click();
+  await expect(page.getByText("Claude is disconnected.")).toBeVisible();
+  assert.equal((await fetch(base + "/mcp", { method: "POST", headers })).status, 401);
+  console.log("Local consent, MCP draft review, retry and disconnect passed.");
+} finally {
+  await client.close();
+  await browser?.close();
+  if (userId) await admin`delete from auth.users where id = ${userId}`;
+  await admin.end();
+}
