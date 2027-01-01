@@ -1,11 +1,12 @@
-# Connect Claude and Codex to purchase drafts
+# Connect Claude and Codex to Inventory
 
 Apply `supabase/migrations/20270101051705_draft_replacement.sql` followed by
 `supabase/migrations/20270101051706_mcp_grants.sql` followed by
 `supabase/migrations/20270101192457_codex_grants.sql`, then
 `supabase/migrations/20270101201512_codex_sessions.sql` immediately before
 deploying multi-session support. Existing tokens survive the migration.
-Older builds cannot start new Codex sign-ins after the key changes. Keep the Supabase OAuth server and
+Apply `supabase/migrations/20270101204155_mcp_permissions.sql` before deploying
+the scope picker and approval tools. Keep the Supabase OAuth server and
 dynamic client registration off. The inventory server issues its own credentials.
 
 ## Production setup
@@ -51,7 +52,18 @@ time. Use **Drafts → Assistants** to disconnect either client.
 
 Only the app's verified Supabase session can grant or revoke access. Each client receives
 a single-use, two-minute authorization code bound to S256 PKCE. For Claude, either HTTP Basic
-or form client credentials are supported. The single scope is `drafts`. Access
+or form client credentials are supported. Existing tokens keep `drafts`. Reconnect to choose additional permissions.
+A client may request specific scopes. The consent page only offers requested
+permissions, with just drafts preselected. A pending consent cannot widen live
+access. Refresh preserves the exact approved set. The server registers only
+tools in that set. See [drafts](drafts.md) and [discovery](mcp-discovery.md)
+for `drafts` and `inventory.read`. Choose `inventory.create` for
+[conversational entry and first-cover photos](mcp-entry.md).
+Choose `inventory.manage` for [item edits, tags, subscriptions and reminders](mcp-management.md).
+This includes reading schedules and viewing the current values in an edit preview.
+Creating a new item during subscription setup also requires `inventory.create`.
+Use `nextRequestKey` from any read or `start_request` to prepare a new change.
+An approval accepts only the matching preview ID. Reuse it on an uncertain retry. Access
 tokens last one hour. Each refresh replaces both tokens and extends the refresh
 window to 90 days. Only credential digests are stored. If a token exchange
 succeeds but the response is lost, reconnect to issue fresh credentials.
@@ -69,7 +81,7 @@ accounts on that deployment. Reconnect using the new secret.
 Use the local database and Auth values from `.env.test.local`. Export matching
 `APP_URL` and `MCP_ORIGIN` (for example `http://127.0.0.1:3019`), a test
 `MCP_CLIENT_ID` and a disposable random `MCP_CLIENT_SECRET` in both shells.
-Run `node --env-file=.env.test.local node_modules/next/dist/bin/next dev -H 127.0.0.1 -p 3019`,
+Run `node_modules/.bin/next dev -H 127.0.0.1 -p 3019`,
 then `node --env-file=.env.test.local tests/mcp.browser.mjs`. The browser
 test intercepts both callbacks and uses the official MCP client to test
-all five tools locally. It does not exercise Claude's model or permission UI.
+tool discovery, scope isolation and approvals locally. It does not exercise Claude's model or permission UI.

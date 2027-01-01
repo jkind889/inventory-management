@@ -7,9 +7,9 @@ export async function POST(request: Request) {
   if (origin && origin !== process.env.MCP_ORIGIN && origin !== "https://claude.ai") {
     return new Response(null, { status: 403 });
   }
-  const userId = await authenticateMcp(request);
-  if (!userId) return new Response(null, { status: 401, headers: { "WWW-Authenticate": mcpChallenge() } });
-  return handleMcp(request, getDatabase(), userId);
+  const grant = await authenticateMcp(request);
+  if (!grant) return new Response(null, { status: 401, headers: { "WWW-Authenticate": mcpChallenge() } });
+  return handleMcp(request, getDatabase(), grant.userId, grant.scopes);
 }
 
 export function GET() {

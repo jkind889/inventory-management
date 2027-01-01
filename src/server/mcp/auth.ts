@@ -2,13 +2,14 @@ import "server-only";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, gt, sql } from "drizzle-orm";
 import { z } from "zod";
+import { mcpScopes, requestedScopes, type McpScope } from "../../shared/mcp-scopes";
 import { verifyToken } from "../api/auth";
 import { getDatabase, withUser } from "../db/client";
 import { grants as claudeGrants, codexGrants } from "./schema";
 
 const codexId = "inventory-codex";
 const callback = "https://claude.ai/api/mcp/auth_callback";
-const scope = "drafts";
+
 const lifetime = 3600;
 const digest = (value: string) => createHash("sha256").update(value).digest("base64url");
 const credential = (userId: string, codex: boolean) => (codex ? "codex." : "") + userId + "." + randomBytes(32).toString("base64url");
@@ -35,17 +36,17 @@ function hash(settings: Config, token: string) {
 
 export function mcpChallenge() {
   const settings = config();
-  return settings ? `Bearer resource_metadata="${settings.origin}/.well-known/oauth-protected-resource/mcp", scope="${scope}"` : "Bearer";
+  return settings ? `Bearer resource_metadata="${settings.origin}/.well-known/oauth-protected-resource/mcp", scope="${mcpScopes.join(" ")}"` : "Bearer";
 }
-export async function authenticateMcp(request: Request): Promise<string | null> {
+export async function authenticateMcp(request: Request): Promise<{ userId: string; scopes: McpScope[] } | null> {
   const settings = config(), token = bearer(request);
   if (!settings || !token) return null;
   const userId = owner(token);
   if (!userId) return null;
   const grants = token.startsWith("codex.") ? codexGrants : claudeGrants;
-  const [grant] = await withUser(getDatabase(), userId, tx => tx.select({ userId: grants.userId }).from(grants)
+  const [grant] = await withUser(getDatabase(), userId, tx => tx.select({ userId: grants.userId, scopes: grants.scopes }).from(grants)
     .where(and(eq(grants.userId, userId), eq(grants.accessHash, hash(settings, token)), gt(grants.accessUntil, sql`now()`))));
-  return grant?.userId ?? null;
+  return grant ?? null;
 }
 
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
@@ -53,7 +54,7 @@ const error = (name: string, status = 400) => json({ error: name }, status);
 export function resourceMetadata() {
   const settings = config();
   return settings ? json({ resource: settings.resource, authorization_servers: [settings.origin],
-    scopes_supported: [scope], bearer_methods_supported: ["header"] }) : error("temporarily_unavailable", 503);
+    scopes_supported: mcpScopes, bearer_methods_supported: ["header"] }) : error("temporarily_unavailable", 503);
 }
 export function serverMetadata() {
   const settings = config();
@@ -61,12 +62,12 @@ export function serverMetadata() {
   return json({ issuer: settings.origin, authorization_endpoint: settings.origin + "/oauth/authorize",
     token_endpoint: settings.origin + "/oauth/token", response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"],
-    scopes_supported: [scope], token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "none"] });
+    scopes_supported: mcpScopes, token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "none"] });
 }
 function validParams(params: URLSearchParams, settings: Config) {
   return new Set(params.keys()).size === params.size &&
     (!params.has("resource") || params.get("resource") === settings.resource) &&
-    (!params.get("scope") || params.get("scope") === scope);
+    requestedScopes(params.get("scope")).length > 0;
 }
 
 // Codex listens on an ephemeral loopback port. Bind the full redirect to the
@@ -90,7 +91,7 @@ function boundChallenge(challenge: string, redirectUri: string) {
   return redirectUri === callback ? challenge : digest(JSON.stringify([challenge, redirectUri]));
 }
 
-const consentBody = z.object({ query: z.string().max(8192), allow: z.boolean() }).strict();
+const consentBody = z.object({ query: z.string().max(8192), allow: z.boolean(), scopes: z.array(z.enum(mcpScopes)).min(1).max(mcpScopes.length).optional() }).strict();
 export async function consent(request: Request) {
   try {
     const token = bearer(request);
@@ -126,8 +127,13 @@ export async function consent(request: Request) {
     const redirect = new URL(uri);
     redirect.searchParams.set("state", params.get("state")!);
     if (body.data.allow) {
+      const requested = requestedScopes(params.get("scope"));
+      // Older consent pages only disclosed draft access.
+      const selection = body.data.scopes ?? ["drafts"];
+      const pendingScopes = requested.filter(scope => selection.includes(scope));
+      if (pendingScopes.length !== selection.length) return error("invalid_scope");
       const code = credential(userId, codex);
-      const pending = { codeHash: hash(settings, code), challenge, codeUntil: sql`now() + interval '2 minutes'` };
+      const pending = { pendingScopes, codeHash: hash(settings, code), challenge, codeUntil: sql`now() + interval '2 minutes'` };
       await withUser(getDatabase(), userId, async tx => {
         if (codex) {
           // Each sign-in owns its code and subsequent token rotations.
@@ -190,12 +196,14 @@ export async function exchange(request: Request) {
     const access = credential(userId, codex), refresh = credential(userId, codex);
     // Consume the code or refresh token and replace credentials atomically.
     const [issued] = await withUser(getDatabase(), userId, tx => tx.update(grants).set({
-      ...(initial ? { codeHash: null, challenge: null, codeUntil: null } : {}),
+      ...(initial ? { scopes: sql`${grants.pendingScopes}`, codeHash: null, challenge: null, codeUntil: null } : {}),
       accessHash: hash(settings, access), accessUntil: sql`now() + ${lifetime} * interval '1 second'`,
       refreshHash: hash(settings, refresh), refreshUntil: sql`now() + interval '90 days'`,
-    }).where(and(eq(grants.userId, userId), match)).returning({ userId: grants.userId }));
+    }).where(and(eq(grants.userId, userId), match,
+      !initial && params.get("scope") ? eq(grants.scopes, requestedScopes(params.get("scope"))) : undefined,
+    )).returning({ scopes: grants.scopes }));
     if (!issued) return error("invalid_grant");
-    return json({ access_token: access, token_type: "Bearer", expires_in: lifetime, refresh_token: refresh, scope });
+    return json({ access_token: access, token_type: "Bearer", expires_in: lifetime, refresh_token: refresh, scope: issued.scopes.join(" ") });
   } catch {
     return error("server_error", 500);
   }

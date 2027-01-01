@@ -3,16 +3,19 @@ import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { HTTPException } from 'hono/http-exception';
 import type { Database, UserTransaction } from '../db/client';
 import { withUser } from '../db/client';
-import { itemPhotos, items } from '../db/schema';
+import { itemPhotos, items, operations } from '../db/schema';
 import { withIdempotency } from './idempotency';
 import { validatePhoto } from './photo-validation';
 import type { PhotoStorage } from './photo-storage';
 import { downloadPhoto, type DownloadedPhoto, type PhotoDownloader } from './photo-download';
 import { PHOTO_URL_SECONDS, type PhotoCover, type PhotoImportInput, type PhotoUploadInput } from '../../shared/photos';
 
-async function lockItem(tx: UserTransaction, userId: string, itemId: string) {
+async function lockItem(tx: UserTransaction, userId: string, itemId: string, expectedUpdatedAt?: string) {
   const [item] = await tx.select().from(items).where(and(eq(items.userId, userId), eq(items.id, itemId), isNull(items.archivedAt))).for('update');
   if (!item) throw new HTTPException(404, { message: 'This item could not be found.' });
+  if (expectedUpdatedAt !== undefined && item.updatedAt !== expectedUpdatedAt) {
+    throw new HTTPException(409, { message: 'The item changed. Preview it again before attaching a photo.' });
+  }
 }
 async function currentCover(tx: UserTransaction, userId: string, itemId: string) {
   const [photo] = await tx.select().from(itemPhotos).where(and(eq(itemPhotos.userId, userId), eq(itemPhotos.itemId, itemId), eq(itemPhotos.status, 'active')));
@@ -72,14 +75,20 @@ export function createPhotoService(db: Database, storage: PhotoStorage, fetchIma
         return reservePending(tx, userId, itemId, input);
       });
     },
-    async importFromUrl(userId: string, itemId: string, key: string, input: PhotoImportInput) {
-      await service.cleanup(userId);
+    async importFromUrl(userId: string, itemId: string, key: string, input: PhotoImportInput, expectedUpdatedAt?: string) {
+      if (expectedUpdatedAt === undefined) await service.cleanup(userId);
       let downloaded: DownloadedPhoto | undefined;
-      const result = await withIdempotency(db, userId, key, 'photo_import', { itemId, ...input }, async tx => {
+      const result = await withIdempotency(db, userId, key, 'photo_import', { itemId, ...input, expectedUpdatedAt }, async tx => {
         // Check item ownership/current cover before any outgoing request. The
         // bounded external read may roll back; Storage writes happen after commit.
-        await lockItem(tx, userId, itemId);
+        await lockItem(tx, userId, itemId, expectedUpdatedAt);
         checkCover((await currentCover(tx, userId, itemId))?.id ?? null, input.expectedCoverId);
+        if (expectedUpdatedAt !== undefined) {
+          const [pending] = await tx.select({ id: itemPhotos.id }).from(itemPhotos).where(and(
+            eq(itemPhotos.userId, userId), eq(itemPhotos.itemId, itemId), eq(itemPhotos.status, 'pending'), sql`${itemPhotos.expiresAt} > now()`,
+          ));
+          if (pending) throw new HTTPException(409, { message: 'This item has a pending upload. Check it in Inventory.' });
+        }
         downloaded = await fetchImage(input.url);
         const metadata = { byteSize: downloaded.bytes.length, mimeType: downloaded.mimeType,
           checksum: createHash('sha256').update(downloaded.bytes).digest('hex'), expectedCoverId: input.expectedCoverId };
@@ -87,7 +96,15 @@ export function createPhotoService(db: Database, storage: PhotoStorage, fetchIma
         return reservePending(tx, userId, itemId, metadata);
       });
       const upload = await withUser(db, userId, async tx => {
-        await lockItem(tx, userId, itemId);
+        // A completed first-cover attachment replays even after later edits or removal.
+        // complete() still checks the saved request hash against the original reservation.
+        if (expectedUpdatedAt !== undefined && result.replayed) {
+          const [completed] = await tx.select({ id: operations.id }).from(operations).where(and(
+            eq(operations.userId, userId), eq(operations.idempotencyKey, result.upload.id), eq(operations.operationType, 'photo_complete'),
+          ));
+          if (completed) return null;
+        }
+        await lockItem(tx, userId, itemId, expectedUpdatedAt);
         const [row] = await tx.select().from(itemPhotos).where(and(eq(itemPhotos.id, result.upload.id), eq(itemPhotos.userId, userId), eq(itemPhotos.itemId, itemId)));
         if (!row) throw new HTTPException(404, { message: 'This photo upload could not be found.' });
         if (row.status === 'retired' || (row.status === 'pending' && new Date(row.expiresAt).valueOf() <= Date.now())) {
@@ -95,6 +112,7 @@ export function createPhotoService(db: Database, storage: PhotoStorage, fetchIma
         }
         return row;
       });
+      if (!upload) return result;
       if (!downloaded) {
         // Lost responses recover the original stored bytes without contacting
         // the source again. If the first write failed, re-fetch must match the
@@ -113,9 +131,9 @@ export function createPhotoService(db: Database, storage: PhotoStorage, fetchIma
       }
       return result;
     },
-    async complete(userId: string, itemId: string, uploadId: string, key: string) {
-      const result = await withIdempotency(db, userId, key, 'photo_complete', { itemId, uploadId }, async tx => {
-        await lockItem(tx, userId, itemId);
+    async complete(userId: string, itemId: string, uploadId: string, key: string, expectedUpdatedAt?: string) {
+      const result = await withIdempotency(db, userId, key, 'photo_complete', { itemId, uploadId, expectedUpdatedAt }, async tx => {
+        await lockItem(tx, userId, itemId, expectedUpdatedAt);
         const [upload] = await tx.select().from(itemPhotos).where(and(eq(itemPhotos.id, uploadId), eq(itemPhotos.userId, userId), eq(itemPhotos.itemId, itemId))).for('update');
         if (!upload) throw new HTTPException(404, { message: 'This photo upload could not be found.' });
         if (upload.status !== 'pending' || new Date(upload.expiresAt).valueOf() <= Date.now()) throw new HTTPException(409, { message: 'This upload is no longer pending. Reload the item and select the file again.' });
@@ -128,7 +146,7 @@ export function createPhotoService(db: Database, storage: PhotoStorage, fetchIma
         await tx.update(itemPhotos).set({ status: 'active', ...dimensions }).where(eq(itemPhotos.id, upload.id));
         return { photoId: upload.id };
       });
-      await service.cleanup(userId);
+      if (expectedUpdatedAt === undefined) await service.cleanup(userId);
       return result;
     },
     async remove(userId: string, itemId: string, key: string, expectedCoverId: string) {

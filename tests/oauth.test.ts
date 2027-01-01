@@ -17,15 +17,16 @@ const query = {
   response_type: "code", client_id: client, redirect_uri: callback, state: "opaque value", scope: "drafts",
   code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url"), resource: origin + "/mcp",
 };
-const authorize = (changes = {}, allow = true, token = "login") => consent(new Request(origin + "/oauth/consent", {
+const authorize = (changes = {}, allow = true, token = "login", scopes?: string[]) => consent(new Request(origin + "/oauth/consent", {
   method: "POST", headers: { Authorization: "Bearer " + token },
-  body: JSON.stringify({ query: "?" + new URLSearchParams({ ...query, ...changes }), allow }),
+  body: JSON.stringify({ query: "?" + new URLSearchParams({ ...query, ...changes }), allow, scopes }),
 }));
 const issue = (params: Record<string, string>, basic = false) => exchange(new Request(origin + "/oauth/token", {
   method: "POST", body: new URLSearchParams({ ...(!basic && { client_id: client, client_secret: secret }), ...params }),
   headers: basic ? { Authorization: "Basic " + Buffer.from(client + ":" + secret).toString("base64") } : {},
 }));
-const identify = (token: string) => authenticateMcp(new Request(origin + "/mcp", { headers: { Authorization: "Bearer " + token } }));
+const identity = (token: string) => authenticateMcp(new Request(origin + "/mcp", { headers: { Authorization: "Bearer " + token } }));
+const identify = async (token: string) => (await identity(token))?.userId ?? null;
 const codexId = "inventory-codex";
 const exchangeCodex = (params: Record<string, string>) => exchange(new Request(origin + "/oauth/token", {
   method: "POST", body: new URLSearchParams({ client_id: codexId, ...params }),
@@ -102,6 +103,23 @@ describe.skipIf(!enabled)("Assistant OAuth with local Postgres", () => {
     expect(await status()).toEqual({ connected: false, codexConnected: false });
     expect(await identify(next.access_token)).toBeNull();
     expect((await issue({ ...refresh, refresh_token: next.refresh_token })).status).toBe(400);
+  });
+  it("binds approved scopes to the exchanged code, never to the pending reconnect or a refresh request", async () => {
+    const both = { scope: "drafts inventory.read" };
+    expect((await authorize({}, true, "login", ["inventory.read"])).status).toBe(400);
+    expect((await authorize(both, true, "login", ["drafts", "drafts"])).status).toBe(400);
+    const codeFor = async (scopes: string[]) => new URL((await (await authorize(both, true, "login", scopes)).json()).redirect).searchParams.get("code")!;
+    const redeem = async (code: string) => (await issue({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: callback })).json();
+    const original = await redeem(await codeFor(["drafts"]));
+    const pending = await codeFor(["inventory.read"]);
+    expect(await identity(original.access_token)).toEqual({ userId: account, scopes: ["drafts"] });
+    const refresh = { grant_type: "refresh_token", refresh_token: original.refresh_token };
+    expect((await issue({ ...refresh, ...both })).status).toBe(400);
+    expect((await (await issue({ ...refresh, scope: "drafts" })).json()).scope).toBe("drafts");
+    const next = await redeem(pending);
+    expect(next.scope).toBe("inventory.read");
+    expect(await identity(next.access_token)).toEqual({ userId: account, scopes: ["inventory.read"] });
+    await disconnect("claude");
   });
   it("binds Codex to the original loopback callback and isolates its grant from Claude", async () => {
     const client_id = codexId, redirect_uri = "http://127.0.0.1:47123/callback/abc-123";

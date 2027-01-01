@@ -9,7 +9,7 @@ import { calendarToday, isAttention, renewalOn, renewalState, type ScheduleInput
 import { withUser, type Database, type UserTransaction } from "../db/client";
 import { categories, items, profiles, reminderPreferences, renewalResolutions, subscriptions } from "../db/schema";
 import { withIdempotency } from "./idempotency";
-import { lockCollection } from "./collection-tools";
+import { type CheckPreview, lockCollection } from "./collection-tools";
 
 export async function lockReminders(tx: UserTransaction, userId: string) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`reminders:${userId}`},0))`);
@@ -43,8 +43,13 @@ async function current(tx: UserTransaction, userId: string, id: string, revision
   if (record.revision !== revision) throw stale();
   return record;
 }
-function scheduleValues(input: ScheduleInput) {
+export function scheduleValues(input: ScheduleInput) {
   return { ...input, nextDueOn: renewalOn(input.billingAnchorOn, input.intervalUnit, input.nextPeriod) };
+}
+export async function checkRenewalDate(tx: UserTransaction, userId: string, id: string, nextDueOn: string) {
+  // Rewinding before a resolved date would advance back into it later.
+  const [resolved] = await tx.select({ id: renewalResolutions.id }).from(renewalResolutions).where(and(eq(renewalResolutions.userId, userId), eq(renewalResolutions.subscriptionId, id), gte(renewalResolutions.dueOn, nextDueOn))).limit(1);
+  if (resolved) throw new HTTPException(422, { message: "Choose a renewal date after the latest resolved renewal." });
 }
 export function createSubscriptionService(db: Database, now = () => new Date()) {
   return {
@@ -60,11 +65,12 @@ export function createSubscriptionService(db: Database, now = () => new Date()) 
           preferences: { enabled: prefs[0]?.enabled ?? false, revision: prefs[0]?.revision ?? 0, blocked: prefs[0]?.blocked ?? false, emailAvailable: emailReason === null, emailReason } };
       });
     },
-    create(userId: string, key: string, input: z.infer<typeof subscriptionCreateInput>) {
+    create(userId: string, key: string, input: z.infer<typeof subscriptionCreateInput>, checkPreview?: CheckPreview) {
       return withIdempotency(db, userId, key, "subscription_create", input, async tx => {
         // Item creation and restore use profile -> reminder/item lock order.
         const profile = await lockCollection(tx, userId);
         await lockReminders(tx, userId);
+        await checkPreview?.(tx);
         let itemId = input.itemId;
         if (itemId) {
           const [item] = await tx.select({ id: items.id }).from(items).innerJoin(categories, and(eq(items.categoryId, categories.id), eq(items.userId, categories.userId)))
@@ -82,24 +88,26 @@ export function createSubscriptionService(db: Database, now = () => new Date()) 
         return { subscription };
       });
     },
-    edit(userId: string, key: string, id: string, input: z.infer<typeof subscriptionEditInput>) {
+    edit(userId: string, key: string, id: string, input: z.infer<typeof subscriptionEditInput>, checkPreview?: CheckPreview) {
       return withIdempotency(db, userId, key, "subscription_edit", { id, ...input }, async tx => {
+        if (checkPreview) await lockCollection(tx, userId);
         await lockReminders(tx, userId);
         const record = await current(tx, userId, id, input.revision);
+        await checkPreview?.(tx);
         if (record.status === "stopped") throw new HTTPException(409, { message: "Tracking has stopped for this subscription." });
         const schedule = scheduleValues(input.schedule);
-        // Rewinding before a resolved date would advance back into it later.
-        const [resolved] = await tx.select({ id: renewalResolutions.id }).from(renewalResolutions).where(and(eq(renewalResolutions.userId, userId), eq(renewalResolutions.subscriptionId, id), gte(renewalResolutions.dueOn, schedule.nextDueOn))).limit(1);
-        if (resolved) throw new HTTPException(422, { message: "Choose a renewal date after the latest resolved renewal." });
+        await checkRenewalDate(tx, userId, id, schedule.nextDueOn);
         const [subscription] = await tx.update(subscriptions).set({ ...schedule, revision: record.revision + 1 })
           .where(and(eq(subscriptions.userId, userId), eq(subscriptions.id, id))).returning();
         return { subscription };
       });
     },
-    advance(userId: string, key: string, id: string, input: z.infer<typeof subscriptionAdvanceInput>) {
+    advance(userId: string, key: string, id: string, input: z.infer<typeof subscriptionAdvanceInput>, checkPreview?: CheckPreview) {
       return withIdempotency(db, userId, key, "subscription_advance", { id, ...input }, async tx => {
+        if (checkPreview) await lockCollection(tx, userId);
         await lockReminders(tx, userId);
         const record = await current(tx, userId, id, input.revision);
+        await checkPreview?.(tx);
         if (record.nextDueOn !== input.dueOn || record.status === "stopped" || (record.endsOn && record.nextDueOn > record.endsOn)) throw stale();
         const [resolution] = await tx.insert(renewalResolutions).values({ userId, subscriptionId: id, dueOn: input.dueOn }).onConflictDoNothing().returning();
         if (!resolution) throw stale();
@@ -109,10 +117,12 @@ export function createSubscriptionService(db: Database, now = () => new Date()) 
         return { subscription };
       });
     },
-    stop(userId: string, key: string, id: string, input: z.infer<typeof subscriptionStopInput>) {
+    stop(userId: string, key: string, id: string, input: z.infer<typeof subscriptionStopInput>, checkPreview?: CheckPreview) {
       return withIdempotency(db, userId, key, "subscription_stop", { id, ...input }, async tx => {
+        if (checkPreview) await lockCollection(tx, userId);
         await lockReminders(tx, userId);
         const record = await current(tx, userId, id, input.revision);
+        await checkPreview?.(tx);
         if (record.status === "stopped") throw new HTTPException(409, { message: "Tracking has already stopped for this subscription." });
         const [subscription] = await tx.update(subscriptions).set({ status: input.endsOn ? "ending" : "stopped", endsOn: input.endsOn, revision: record.revision + 1 })
           .where(and(eq(subscriptions.userId, userId), eq(subscriptions.id, id))).returning();

@@ -89,6 +89,8 @@ export const orderEmails = appSchema.table("order_emails", {
   leaseUntil: timestamp("lease_until", { withTimezone: true, mode: "string" }), draftId: uuid("draft_id"), ...audit(),
 });
 export type OperationResults = {
+  mcp_preview: { action: string; input: unknown; summary: Record<string, unknown> };
+  mcp_photo_approval: { previewId: string };
   draft_create: { draft: PurchaseDraft; outcome: DraftOutcome };
   draft_replace: { draft: PurchaseDraft };
   draft_preview: {

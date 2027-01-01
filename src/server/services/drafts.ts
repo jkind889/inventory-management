@@ -27,7 +27,7 @@ async function checkSuggestions(tx: UserTransaction, userId: string, input: Pick
   if (active.length !== ids.length) throw new HTTPException(422, { message: "Suggest only active categories from this collection." });
 }
 // Use the same normalization as the table's generated keys.
-function matchingOrder(tx: UserTransaction, userId: string, input: DraftInput) {
+export function matchingOrder(tx: UserTransaction, userId: string, input: DraftInput) {
   const key = (value: string | null) => sql`regexp_replace(lower(${value}::text), '[^[:alnum:]]', '', 'g')`;
   return tx.select().from(purchaseDrafts).where(and(eq(purchaseDrafts.userId, userId),
     sql`${purchaseDrafts.merchantKey} = ${key(input.merchant)}`, sql`${purchaseDrafts.orderKey} = ${key(input.orderNumber)}`));
@@ -101,6 +101,8 @@ export function createDraftService(db: Database) {
         await checkSuggestions(tx, userId, input);
         const [match] = await matchingOrder(tx, userId, input);
         if (match) {
+          // A chat approval for a new draft never authorizes editing another one.
+          if (source === "mcp") throw new HTTPException(409, { message: "This order exists. Review the existing draft first." });
           const { draft, outcome } = match.status === "pending"
             ? await merge(tx, userId, match, input)
             : { draft: match, outcome: "already_reviewed" as const };
