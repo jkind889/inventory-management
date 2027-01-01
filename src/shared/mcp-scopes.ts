@@ -1,5 +1,5 @@
 export type McpScope = "drafts" | "inventory.read" | "inventory.create" | "inventory.manage";
-export const mcpScopes: McpScope[] = ["drafts", "inventory.read"];
+export const mcpScopes: McpScope[] = ["drafts", "inventory.read", "inventory.create"];
 
 export const scopeLabels: Record<McpScope, string> = {
   drafts: "Create and correct drafts and record approved purchases",

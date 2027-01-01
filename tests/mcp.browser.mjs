@@ -63,7 +63,7 @@ try {
   await client.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers } }));
   const codexCallback = "http://127.0.0.1:47831/callback/test";
   const codexParams = new URLSearchParams(params);
-  codexParams.set("scope", "drafts inventory.read");
+  codexParams.set("scope", "drafts inventory.read inventory.create");
   codexParams.set("client_id", "inventory-codex");
   codexParams.set("redirect_uri", codexCallback);
   codexParams.set("state", randomUUID());
@@ -75,6 +75,8 @@ try {
   const read = page.getByRole("checkbox", { name: /Search items/ });
   await expect(read).not.toBeChecked();
   await read.check();
+  await page.getByRole("checkbox", { name: /Add items/ }).check();
+  await fits();
   await fits();
   await page.getByRole("button", { name: "Allow access" }).click();
   await page.waitForURL(codexCallback + "**", { timeout: 5000 });
@@ -124,6 +126,36 @@ try {
   assert.equal(approved[0].result.itemIds.length, 1);
   assert.equal(approved[0].result.transactionIds.length, 2);
   assert.equal((await call("approve_draft", args)).result.replayed, true);
+  const invoke = async (name, args = {}) => {
+    const response = await codex.callTool({ name, arguments: args });
+    assert.ok(!response.isError, response.content[0].text);
+    return JSON.parse(response.content[0].text).result;
+  };
+  const item = { name: "Canvas bag", categoryId: suggestedCategoryId, tags: ["gear"] };
+  const proposedItem = await invoke("create_item", { requestKey: randomUUID(), input: item });
+  assert.equal((await invoke("search_items", { q: item.name })).total, 0);
+  const confirm = { previewId: proposedItem.previewId };
+  assert.ok((await codex.callTool({ name: "approve_record_purchase", arguments: confirm })).isError);
+  assert.ok((await codex.callTool({ name: "approve_create_item", arguments: { ...confirm, input: item } })).isError);
+  const saved = await invoke("approve_create_item", confirm);
+  assert.equal((await invoke("approve_create_item", confirm)).replayed, true);
+  assert.equal((await invoke("search_items", { q: item.name })).total, 1);
+  assert.equal((await invoke("get_spending_summary")).grossSpendingMinor, "4500");
+  const photo = await invoke("attach_photo", { requestKey: randomUUID(), input: {
+    itemId: saved.item.id, url: "https://example.com/cover.png",
+  } });
+  const path = base + "/finish-photo/" + photo.previewId;
+  assert.equal((await fetch(path + "/upload", { headers: bearer })).status, 404);
+  const link = await invoke("approve_attach_photo", { previewId: photo.previewId });
+  assert.equal(link.finishUrl, path);
+  assert.equal((await fetch(path + "/upload", { headers: codexHeaders })).status, 401);
+  await page.goto(link.finishUrl);
+  await expect(page.getByRole("button", { name: "Attach photo" })).toBeVisible();
+  await expect(page.getByText(item.name)).toBeVisible();
+  await fits();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await fits();
+  await page.setViewportSize({ width: 375, height: 812 });
   await page.goto(base);
   await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Drafts/ }).click();
   await page.getByRole("button", { name: "Assistants", exact: true }).click();

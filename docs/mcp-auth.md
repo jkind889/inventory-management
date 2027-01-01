@@ -57,7 +57,10 @@ A client may request specific scopes. The consent page only offers requested
 permissions, with just drafts preselected. A pending consent cannot widen live
 access. Refresh preserves the exact approved set. The server registers only
 tools in that set. See [drafts](drafts.md) and [discovery](mcp-discovery.md)
-for `drafts` and `inventory.read`. Access
+for `drafts` and `inventory.read`. Choose `inventory.create` for
+[conversational entry and first-cover photos](mcp-entry.md).
+Use `nextRequestKey` from any read or `start_request` to prepare a new change.
+An approval accepts only the matching preview ID. Reuse it on an uncertain retry. Access
 tokens last one hour. Each refresh replaces both tokens and extends the refresh
 window to 90 days. Only credential digests are stored. If a token exchange
 succeeds but the response is lost, reconnect to issue fresh credentials.
