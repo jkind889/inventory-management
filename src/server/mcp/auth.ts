@@ -100,7 +100,7 @@ export async function consent(request: Request) {
       const active = await withUser(getDatabase(), userId, async tx => {
         const connected = async (table: typeof claudeGrants | typeof codexGrants) =>
           (await tx.select({ userId: table.userId }).from(table)
-            .where(and(eq(table.userId, userId), gt(table.refreshUntil, sql`now()`)))).length > 0;
+            .where(and(eq(table.userId, userId), gt(table.refreshUntil, sql`now()`))).limit(1)).length > 0;
         return { connected: await connected(claudeGrants), codexConnected: await connected(codexGrants) };
       });
       return json(active);
@@ -121,7 +121,6 @@ export async function consent(request: Request) {
     const client = authorizationClient(params);
     if (!client) return error("invalid_request");
     const codex = client === "Codex";
-    const grants = codex ? codexGrants : claudeGrants;
     const uri = params.get("redirect_uri")!;
     const challenge = boundChallenge(params.get("code_challenge")!, uri);
     const redirect = new URL(uri);
@@ -129,8 +128,17 @@ export async function consent(request: Request) {
     if (body.data.allow) {
       const code = credential(userId, codex);
       const pending = { codeHash: hash(settings, code), challenge, codeUntil: sql`now() + interval '2 minutes'` };
-      await withUser(getDatabase(), userId, tx => tx.insert(grants).values({ userId, ...pending })
-        .onConflictDoUpdate({ target: grants.userId, set: pending }));
+      await withUser(getDatabase(), userId, async tx => {
+        if (codex) {
+          // Each sign-in owns its code and subsequent token rotations.
+          await tx.delete(codexGrants).where(and(eq(codexGrants.userId, userId),
+            sql`greatest(${codexGrants.codeUntil}, ${codexGrants.refreshUntil}) <= now()`));
+          await tx.insert(codexGrants).values({ userId, ...pending });
+        } else {
+          await tx.insert(claudeGrants).values({ userId, ...pending })
+            .onConflictDoUpdate({ target: claudeGrants.userId, set: pending });
+        }
+      });
       redirect.searchParams.set("code", code);
     } else redirect.searchParams.set("error", "access_denied");
     return json({ redirect: redirect.href });

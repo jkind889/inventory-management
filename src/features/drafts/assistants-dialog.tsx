@@ -45,7 +45,7 @@ export function AssistantsDialog({ close }: { close: () => void }) {
         <p>Send a receipt or order screenshot in chat to fill in a draft. Keep purchase approval set to ask every time.</p>
         {(["claude", "codex"] as const).map(client => <div key={client} className="mcp-connection">
           <p role="status"><strong>{assistants[client]}</strong> is {connected[client] ? "connected" : "disconnected"}.</p>
-          {connected[client] && <button className="button secondary" disabled={busy} onClick={() => disconnect(client)}>Disconnect {assistants[client]}</button>}
+          {connected[client] && <button className="button secondary" disabled={busy} onClick={() => disconnect(client)}>{client === "codex" ? "Disconnect all Codex sessions" : "Disconnect Claude"}</button>}
         </div>)}
         {(!connected.claude || !connected.codex) && <>
           <p>Use this MCP server address to connect from your assistant.</p>
