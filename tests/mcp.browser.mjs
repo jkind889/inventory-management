@@ -21,6 +21,7 @@ const params = new URLSearchParams({ client_id, redirect_uri: callback, response
   resource: base + "/mcp", scope: "drafts", code_challenge_method: "S256",
   code_challenge: createHash("sha256").update(verifier).digest("base64url") });
 const client = new Client({ name: "inventory-local-test", version: "1" });
+const codex = new Client({ name: "inventory-codex-test", version: "1" });
 let userId, browser;
 try {
   const { data, error } = await auth.auth.signUp({ email, password });
@@ -35,7 +36,11 @@ try {
   browser = await chromium.launch({ channel: process.env.UI_TEST_BROWSER_CHANNEL || "chrome" });
   const page = await browser.newPage();
   await page.route("https://claude.ai/**", route => route.fulfill({ body: "Intercepted" }));
+  await page.goto(base + "/oauth/authorize?" + params + "&client_id=inventory-codex");
+  await expect(page.getByRole("heading", { name: "Invalid connection request" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Allow access" })).toHaveCount(0);
   await page.goto(base + "/oauth/authorize?" + params);
+  await expect(page.getByRole("heading", { name: "Connect Claude?" })).toBeVisible();
   await page.getByRole("button", { name: "Sign in to Inventory" }).click();
   await page.locator('input[name="email"]').fill(email);
   await page.locator('input[name="password"]').fill(password);
@@ -56,6 +61,29 @@ try {
   const headers = { Authorization: "Bearer " + (await exchange.json()).access_token };
   assert.equal((await fetch(base + "/api/categories", { headers })).status, 401);
   await client.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers } }));
+  const codexCallback = "http://127.0.0.1:47831/callback/test";
+  const codexParams = new URLSearchParams(params);
+  codexParams.set("client_id", "inventory-codex");
+  codexParams.set("redirect_uri", codexCallback);
+  codexParams.set("state", randomUUID());
+  const codexVerifier = randomUUID() + randomUUID();
+  codexParams.set("code_challenge", createHash("sha256").update(codexVerifier).digest("base64url"));
+  await page.route(codexCallback + "**", route => route.fulfill({ body: "Intercepted" }));
+  await page.goto(base + "/oauth/authorize?" + codexParams);
+  await expect(page.getByRole("heading", { name: "Connect Codex?" })).toBeVisible();
+  await fits();
+  await page.getByRole("button", { name: "Allow access" }).click();
+  await page.waitForURL(codexCallback + "**", { timeout: 5000 });
+  const codexReturn = new URL(page.url()).searchParams;
+  assert.equal(codexReturn.get("state"), codexParams.get("state"));
+  const codexExchange = await fetch(base + "/oauth/token", { method: "POST", body: new URLSearchParams({
+    client_id: "inventory-codex", grant_type: "authorization_code", code: codexReturn.get("code"),
+    code_verifier: codexVerifier, redirect_uri: codexCallback,
+  }) });
+  assert.equal(codexExchange.status, 200);
+  const codexHeaders = { Authorization: "Bearer " + (await codexExchange.json()).access_token };
+  await codex.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers: codexHeaders } }));
+  assert.equal((await codex.listTools()).tools.length, 5);
   const tools = (await client.listTools()).tools;
   assert.equal(tools.length, 5);
   assert.equal(tools.find(t => t.name === "approve_draft").annotations.destructiveHint, true);
@@ -71,6 +99,8 @@ try {
     listedTotalMinor: 4500, lines: [{ name: "Outdoor goods" }],
   } });
   const draftId = created.result.draft.id;
+  const shared = await codex.callTool({ name: "list_drafts", arguments: {} });
+  assert.equal(JSON.parse(shared.content[0].text).result.data[0].id, draftId);
   const updated = await call("replace_draft", { requestKey: created.nextRequestKey, draftId, replacement: {
     revision: 1, lines: [{ name: "Lantern", amountMinor: 4000, suggestedCategoryId }, { name: "Shipping", amountMinor: 500, suggestedCategoryId }],
   } });
@@ -85,16 +115,23 @@ try {
   assert.equal((await call("approve_draft", args)).result.replayed, true);
   await page.goto(base);
   await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Drafts/ }).click();
-  await page.getByRole("button", { name: "Claude", exact: true }).click();
-  await expect(page.getByText(/Claude is connected/)).toBeVisible();
+  await page.getByRole("button", { name: "Assistants", exact: true }).click();
+  await expect(page.getByText("Claude is connected.")).toBeVisible();
+  await expect(page.getByText("Codex is connected.")).toBeVisible();
   await fits();
   await page.setViewportSize({ width: 1440, height: 900 });
   await fits();
   await page.getByRole("button", { name: "Disconnect Claude" }).click();
   await expect(page.getByText("Claude is disconnected.")).toBeVisible();
   assert.equal((await fetch(base + "/mcp", { method: "POST", headers })).status, 401);
-  console.log("Local consent, MCP draft review, retry and disconnect passed.");
+  await expect(page.getByText("Codex is connected.")).toBeVisible();
+  assert.equal((await codex.listTools()).tools.length, 5);
+  await page.getByRole("button", { name: "Disconnect Codex" }).click();
+  await expect(page.getByText("Codex is disconnected.")).toBeVisible();
+  assert.equal((await fetch(base + "/mcp", { method: "POST", headers: codexHeaders })).status, 401);
+  console.log("Claude and Codex consent, shared draft review, retry and independent disconnect passed.");
 } finally {
+  await codex.close();
   await client.close();
   await browser?.close();
   if (userId) await admin`delete from auth.users where id = ${userId}`;

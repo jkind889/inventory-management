@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { WorkbenchPagination } from "@/features/collection/workbench-panels";
-import { ClaudeDialog } from "./claude-dialog";
+import { AssistantsDialog } from "./assistants-dialog";
 import { OrderEmailDialog } from "./order-email-dialog";
 import { api, errorMessage } from "@/lib/api";
 import type { OrderEmailState, OrderEmailSync } from "@/shared/order-emails";
@@ -12,7 +12,7 @@ import { MAX_DRAFT_LINES, type DraftApproval, type DraftApprovalResult, type Dra
 import { getSubmissionAttempt, type SubmissionAttempt } from "@/shared/submission";
 
 const PAGE_SIZE = 12;
-const sourceLabels: Record<DraftSource, string> = { manual: "Added manually", email: "Order email", mcp: "Added by Claude" };
+const sourceLabels: Record<DraftSource, string> = { manual: "Added manually", email: "Order email", mcp: "Added via MCP" };
 const actions = [["item", "Keep as item"], ["expense", "Spending only"], ["skip", "Skip"]] as const;
 type Action = (typeof actions)[number][0];
 type LineEdit = { key: string; source: DraftLine | null; name: string; price: string; categoryId: string; action: Action | null };
@@ -171,7 +171,7 @@ export function DraftsScreen({ profile, categories, countChanged }: {
   const [refresh, setRefresh] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
-  const [claudeOpen, setClaudeOpen] = useState(false);
+  const [assistantsOpen, setAssistantsOpen] = useState(false);
   const [emailOpen, setEmailOpen] = useState(false);
   const reviewing = useRef(false);
   const key = `${offset}:${refresh}`;
@@ -213,7 +213,7 @@ export function DraftsScreen({ profile, categories, countChanged }: {
       {notice && <div className="notice" role="status">{notice}<button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice("")}><Icon name="close" size={16} /></button></div>}
       <div className="drafts-workbench">
         <section className="drafts-list" aria-label="Drafts">
-          <header><h2>Drafts</h2><div><button className="text-button" onClick={() => setClaudeOpen(true)}>Claude</button><button className="text-button" onClick={() => setEmailOpen(true)}>Order email</button><button className="text-button" disabled={!ready} onClick={reload}>Refresh</button></div></header>
+          <header><h2>Drafts</h2><div><button className="text-button" onClick={() => setAssistantsOpen(true)}>Assistants</button><button className="text-button" onClick={() => setEmailOpen(true)}>Order email</button><button className="text-button" disabled={!ready} onClick={reload}>Refresh</button></div></header>
           <div className="drafts-scroll" aria-busy={!ready}>
             {!ready ? <p className="results-message" role="status">Loading drafts…</p> : completed.error ? (
               <div className="empty-state" role="alert"><h2>Drafts couldn’t load.</h2><p>{completed.error}</p><button className="button secondary" onClick={reload}>Try again</button></div>
@@ -253,7 +253,7 @@ export function DraftsScreen({ profile, categories, countChanged }: {
           </div>
         </section>
       </div>
-      {claudeOpen && <ClaudeDialog close={() => setClaudeOpen(false)} />}
+      {assistantsOpen && <AssistantsDialog close={() => setAssistantsOpen(false)} />}
       {emailOpen && <OrderEmailDialog timezone={profile.timezone} close={() => setEmailOpen(false)} drafted={newDrafts} />}
     </div>
   );
