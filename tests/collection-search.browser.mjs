@@ -45,6 +45,7 @@ await context.route("**/api/**", async route => {
   if (url.pathname.startsWith("/api/subscriptions/items/")) return route.fulfill({ json: { subscription: null } });
   if (new URL(route.request().url()).pathname === "/api/collection/preferences") return route.fulfill({ json: { savedViews: [], recentCategoryIds: [] } });
   if (url.pathname === "/api/profile/bootstrap") return route.fulfill({ json: { profile: { userId, currency: "USD", timezone: "America/New_York", displayName: "Test collection" } } });
+  if (url.pathname === "/api/drafts") return route.fulfill({ json: { data: [], total: 0, limit: 1, offset: 0 } });
   if (url.pathname === "/api/tags") return route.fulfill({ json: { data: [], total: 0, limit: 20, offset: 0 } });
   if (url.pathname === "/api/categories") return route.fulfill({ json: { data: [{ id: categoryId, userId, name: "Furniture", archivedAt: null }] } });
   if (url.pathname === "/api/collections/overview") return route.fulfill({ json: { data: [{ category: { id: categoryId, name: "Furniture" }, total: fixtures.length, latest: [] }] } });

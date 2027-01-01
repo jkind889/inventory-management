@@ -12,6 +12,8 @@ import { CollectionWorkbench } from "./collection-workbench";
 import { ItemDetails } from "./item-details";
 import { WantsScreen } from "@/features/wants/wants-screen";
 import { SpendingScreen } from "@/features/spending/spending-screen";
+import { DraftsScreen } from "@/features/drafts/drafts-screen";
+import type { DraftsResponse } from "@/shared/drafts";
 import { SUBSCRIPTIONS_CHANGED } from "@/features/subscriptions/subscriptions";
 import { currencies } from "@/shared/contracts";
 import { ItemEditor } from "./item-editor";
@@ -39,9 +41,10 @@ export function CollectionScreen({ user, onAuthenticate, children }: {
   onAuthenticate: (mode: "signin" | "signup") => void;
   children?: ReactNode;
 }) {
-  const [screen, setScreen] = useState<"collection" | "spending" | "wants">(
+  const [screen, setScreen] = useState<"collection" | "spending" | "wants" | "drafts">(
     "collection",
   );
+  const [draftCount, setDraftCount] = useState(0);
   const [addCategory, setAddCategory] = useState("");
   const [recentCategoryIds, setRecentCategoryIds] = useState<string[]>([]);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -125,6 +128,15 @@ export function CollectionScreen({ user, onAuthenticate, children }: {
     });
     return () => controller.abort();
   }, [user, setupRetry]);
+  useEffect(() => {
+    if (!profile) return;
+    const controller = new AbortController();
+    // The count is a hint. The Drafts screen reports its own loading errors.
+    api<DraftsResponse>("/drafts?limit=1", { signal: controller.signal })
+      .then(({ total }) => { if (!controller.signal.aborted) setDraftCount(total); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [profile]);
   useEffect(() => {
     const timer = setTimeout(() => {
       setSearch(query);
@@ -261,6 +273,16 @@ export function CollectionScreen({ user, onAuthenticate, children }: {
         >
           Future Wants
         </button>
+        <button
+          aria-current={screen === "drafts" ? "page" : undefined}
+          onClick={() => {
+            if (!user) { onAuthenticate("signin"); return; }
+            setScreen("drafts");
+            setSelected(null);
+          }}
+        >
+          Drafts{draftCount > 0 && " "}{draftCount > 0 && <span className="tab-count">{draftCount}<span className="sr-only"> to review</span></span>}
+        </button>
       </nav>
       <main className={`collection-main ${screen !== "spending" ? "workbench-main" : "workbench-other"}`}>
         {notice && (
@@ -293,6 +315,8 @@ export function CollectionScreen({ user, onAuthenticate, children }: {
           <p role="status">Opening your space…</p>
         ) : screen === "spending" && profile ? (
           <SpendingScreen profile={profile} categories={categories} openItem={setSelected} />
+        ) : screen === "drafts" && profile ? (
+          <DraftsScreen profile={profile} categories={categories} countChanged={setDraftCount} />
         ) : screen === "wants" && profile ? (
           <WantsScreen
             profile={profile}

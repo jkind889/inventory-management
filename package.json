@@ -26,7 +26,8 @@
     "test:collection-home": "node tests/collection-home.browser.mjs",
     "test:collection-tools": "node tests/collection-tools.browser.mjs",
     "test:collection-review": "node tests/collection-review.browser.mjs",
-    "test:item-category": "node tests/item-category.browser.mjs"
+    "test:item-category": "node tests/item-category.browser.mjs",
+    "test:drafts": "node tests/drafts.browser.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.117.2",

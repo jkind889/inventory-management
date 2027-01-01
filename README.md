@@ -111,6 +111,9 @@ Account endpoints require `Authorization: Bearer <Supabase access token>`. The i
 | POST /api/internal/reminders/run | Secret-protected background processing. |
 | POST /api/reminders/webhook | Signed Resend delivery events. |
 | GET, POST /api/reminders/unsubscribe | Signed confirmation and email opt-out. |
+| GET /api/drafts | Purchases waiting for review, newest first. |
+| POST /api/drafts | Create a manual draft, or add to the matching order; requires an idempotency key. |
+| POST /api/drafts/:id/approve, /dismiss | Revision-checked review of a whole draft; each requires an idempotency key. |
 | GET /api/health | Process health; does not claim database readiness. |
 | POST /api/profile/bootstrap | Create a profile and seven starter categories once. Body: `{}` or currency/timezone preferences. |
 | GET /api/categories | Active categories belonging to the account. |
@@ -176,6 +179,10 @@ The collection creates a profile and seven starter categories on first sign-in. 
 ## Spending view
 
 After signing in, choose **Spending** in the sidebar or mobile navigation. The initial month uses the account timezone. Month controls update both the total and history using actual purchase dates, including the first and last calendar day. History pages show 10 transactions; totals always include the full selected month. Existing possessions without expenses do not affect totals. Archived items/categories retain their spending records. Use **Add purchase → Purchase only** to record spending without a collection item. Corrections, refunds, and recurring subscription charges remain future work.
+
+## Drafts
+
+**Drafts** holds purchases that need review before they become items or spending. See [the draft contract](docs/drafts.md). Apply migration `20261231120000_purchase_drafts.sql` before deploying this feature; it has not been applied to the hosted project. Run `npm run test:drafts` against a local preview for the browser checks.
 
 ## Editorial layout and Future Wants
 

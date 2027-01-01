@@ -132,6 +132,7 @@ await context.route("**/api/**", async (route) => {
   if (new URL(route.request().url()).pathname === "/api/collection/preferences") return route.fulfill({ json: { savedViews: [], recentCategoryIds: [] } });
   if (path === "/api/profile/bootstrap")
     return route.fulfill({ json: { profile } });
+  if (url.pathname === "/api/drafts") return route.fulfill({ json: { data: [], total: 0, limit: 1, offset: 0 } });
   if (path === "/api/tags") return route.fulfill({ json: { data: [], total: 0, limit: 20, offset: 0 } });
   if (path === "/api/categories")
     return route.fulfill({ json: { data: categories } });

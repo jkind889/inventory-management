@@ -10,6 +10,8 @@ import { itemReviewInput } from "../../shared/contracts";
 import { backupInput, bulkItemInput, importInput, itemChanges, preferencesInput } from "../../shared/collection-tools";
 
 import { photoUploadInput, photoRemoveInput, photoImportInput } from "../../shared/photos";
+import { draftApprovalInput, draftDismissalInput, draftInput } from "../../shared/drafts";
+import type { DraftService } from "../services/drafts";
 import type { PhotoService } from "../services/photos";
 import type { SubscriptionService } from "../services/subscriptions";
 import { subscriptionCreateInput, subscriptionEditInput, subscriptionAdvanceInput, subscriptionStopInput, reminderPreferencesInput } from "../../shared/subscriptions";
@@ -17,11 +19,11 @@ import { safeEqual, verifyResendWebhook } from "../services/reminder-email";
 import type { createReminderEmailService } from "../services/reminder-email";
 
 type Dependencies = { verifyToken: (token: string) => Promise<string | null>; service: () => InventoryService; photos?: (token: string) => PhotoService;
-  subscriptions?: () => SubscriptionService; reminderEmail?: () => ReturnType<typeof createReminderEmailService> };
+  drafts?: () => DraftService; subscriptions?: () => SubscriptionService; reminderEmail?: () => ReturnType<typeof createReminderEmailService> };
 export function createApi(deps: Dependencies) {
   const app = new Hono<{ Variables: { userId: string; token: string } }>().basePath("/api");
   app.use("*", secureHeaders());
-  app.use("*", async (c, next) => bodyLimit({ maxSize: c.req.path === "/api/collection/restore" ? 20 * 1024 * 1024 : c.req.path === "/api/collection/import" ? 4 * 1024 * 1024 : 32 * 1024 })(c, next));
+  app.use("*", async (c, next) => bodyLimit({ maxSize: c.req.path === "/api/collection/restore" ? 20 * 1024 * 1024 : c.req.path === "/api/collection/import" ? 4 * 1024 * 1024 : c.req.path.startsWith("/api/drafts") ? 256 * 1024 : 32 * 1024 })(c, next));
   app.get("/health", c => c.json({ status: "ok" }));
   app.post("/internal/reminders/run", async c => {
     const secret = process.env.REMINDER_WORKER_SECRET;
@@ -210,6 +212,31 @@ export function createApi(deps: Dependencies) {
     const input = expenseInput.parse(await c.req.json());
     const result = await deps.service().expense(c.get("userId"), key, input);
     return c.json(result, result.replayed ? 200 : 201);
+  });
+  const draftService = () => {
+    if (!deps.drafts) throw new HTTPException(503, { message: "Drafts are unavailable." });
+    return deps.drafts();
+  };
+  app.get("/drafts", async c => {
+    const { limit, offset } = paginationInput.parse(c.req.query());
+    return c.json(await draftService().list(c.get("userId"), limit, offset));
+  });
+  app.post("/drafts", async c => {
+    const key = z.uuid().parse(c.req.header("Idempotency-Key"));
+    const input = draftInput.parse(await c.req.json());
+    const result = await draftService().create(c.get("userId"), key, "manual", input);
+    return c.json(result, !result.replayed && result.outcome === "created" ? 201 : 200);
+  });
+  app.post("/drafts/:id/approve", async c => {
+    const key = z.uuid().parse(c.req.header("Idempotency-Key")), id = z.uuid().parse(c.req.param("id"));
+    const input = draftApprovalInput.parse(await c.req.json());
+    const result = await draftService().approve(c.get("userId"), id, key, input);
+    return c.json(result, result.replayed ? 200 : 201);
+  });
+  app.post("/drafts/:id/dismiss", async c => {
+    const key = z.uuid().parse(c.req.header("Idempotency-Key")), id = z.uuid().parse(c.req.param("id"));
+    const { revision } = draftDismissalInput.parse(await c.req.json());
+    return c.json(await draftService().dismiss(c.get("userId"), id, key, revision));
   });
   app.get("/transactions", async c => {
     const input = transactionListInput.parse(c.req.query());
