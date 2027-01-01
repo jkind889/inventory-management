@@ -21,6 +21,11 @@ describe("order email text", () => {
     expect(text).not.toMatch(/secret|data:/);
     expect(emailText({ html: null, text: "Plain\r\n\r\n\r\norder" })).toBe("Plain\n\norder");
   });
+  it("reads deeply nested messages quickly", () => {
+    const started = Date.now();
+    expect(emailText({ text: null, html: `${"<div>".repeat(50_000)}Lamp &amp; shade<p>Next` })).toBe("Lamp & shade\nNext");
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
   it("removes personal details but keeps prices and order numbers", () => {
     const text = redactPersonalDetails("Order 112-5550199-3381726\nMe <me@mail.example>\n48 Willow Creek Road\nPortland, OR 97205\n(503) 555-0148\nVisa ending in 4242\nhttps://x.example/a\n3 Main Street prints $12.00\n12 oz coffee way better\n1 TB External Drive\nSM7 4GB");
     expect(text).toBe("Order 112-5550199-3381726\nMe <[email]>\n[address]\n[address]\n[phone]\nVisa ending in [card]\n[link]\n3 Main Street prints $12.00\n12 oz coffee way better\n1 TB External Drive\nSM7 4GB");

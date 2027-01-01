@@ -1,18 +1,32 @@
-import { convert } from "html-to-text";
+import { Parser } from "htmlparser2";
 
+const hidden = new Set(["head", "style", "script", "template", "noscript", "svg"]);
+const blocks = new Set(["p", "div", "tr", "table", "ul", "ol", "li", "section", "article", "header", "footer", "blockquote", "pre", "hr", "h1", "h2", "h3", "h4", "h5", "h6"]);
+// Zero-width and other invisible characters that stores use as padding.
+const invisible = new RegExp("[\u00ad\u034f\u200b-\u200f\u2060\ufeff]", "g");
+// Stream tags instead of building a tree, so deep nesting in a hostile message is cheap.
+function htmlText(html: string) {
+  let text = "", skipping = 0;
+  const parser = new Parser({
+    onopentagname(name) {
+      if (hidden.has(name)) skipping++;
+      else if (name === "br" || blocks.has(name)) text += "\n";
+    },
+    ontext(value) { if (!skipping) text += value.replace(/\s+/g, " "); },
+    onclosetag(name) {
+      if (hidden.has(name)) skipping--;
+      else if (name === "td" || name === "th") text += " ";
+      else if (/^(?:p|table|h[1-6])$/.test(name)) text += "\n\n";
+      else if (blocks.has(name)) text += "\n";
+    },
+  });
+  parser.end(html);
+  return text;
+}
 export function emailText(email: { html: string | null; text: string | null }) {
   // The plain part is often only "view this in your browser", so prefer HTML.
-  const text = email.html?.trim()
-    ? convert(email.html.replace(/<\/t[dh]\s*>/gi, " $&").replace(/<\/tr\s*>/gi, "<td><br></td>$&"), {
-      wordwrap: false,
-      limits: { maxInputLength: 5_000_000 },
-      selectors: [
-        { selector: "img", format: "skip" }, { selector: "a", options: { ignoreHref: true } },
-        ...["h1", "h2", "h3", "h4", "h5", "h6"].map(selector => ({ selector, options: { uppercase: false } })),
-      ],
-    })
-    : email.text ?? "";
-  return text.replace(/[­͏​-‏⁠﻿]/g, "").replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  const text = email.html?.trim() ? htmlText(email.html) : email.text ?? "";
+  return text.replace(invisible, "").replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 const states = "AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|PR|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY";
 const cityLine = new RegExp(`\\b(?:${states})\\.?,? \\d{5}(?:-\\d{4})?\\b`);
